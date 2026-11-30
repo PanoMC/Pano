@@ -297,6 +297,37 @@ class LicenseManager(
     /** Returns the in-memory cached license for a theme id, or null. */
     fun getCachedThemeLicense(themeId: String): SignedLicense? = themeCache[themeId]
 
+    /**
+     * A fresh license for [themeId] once the cached one passed its half-life (or 5 minutes before
+     * expiry), null while the cached one is not due or the fetch failed. For themes that run without
+     * being the active premium theme (demo previews), which the renewal sweep does not refresh early.
+     */
+    suspend fun renewThemeLicenseIfDue(themeId: String, version: String, zipHash: String): SignedLicense? {
+        val cached = themeCache[themeId]
+
+        if (cached != null && !cached.claims.isExpired()) {
+            val claims = cached.claims
+            val refreshAt = if (claims.issuedAtMs > 0 && claims.expiresAtMs > claims.issuedAtMs) {
+                claims.issuedAtMs + (claims.expiresAtMs - claims.issuedAtMs) / 2
+            } else {
+                claims.expiresAtMs - REFRESH_FALLBACK_MARGIN_MS
+            }
+
+            if (System.currentTimeMillis() < refreshAt) {
+                return null
+            }
+        }
+
+        // requireThemeLicense answers from the cache while it is valid, so it is dropped first.
+        themeCache.remove(themeId)
+
+        return try {
+            requireThemeLicense(themeId, version, zipHash)
+        } catch (_: LicenseRequiredException) {
+            null
+        }
+    }
+
     /** Snapshot of all theme license failures observed in this Pano session. */
     fun getThemeFailures(): List<ThemeLicenseFailure> = themeFailures.values.toList()
 

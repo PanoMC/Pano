@@ -643,7 +643,7 @@ class UIManager(
      * deal with that explicitly (panel returns ThemeLicenseRequired, init() falls back to
      * vanilla, etc.).
      */
-    suspend fun startUI(requestedId: String, port: Int = findAvailablePort()) {
+    suspend fun startUI(requestedId: String, port: Int = findAvailablePort(), trackActive: Boolean = true) {
         // Every way a theme process gets started passes here, so the API level verdict is checked once, here: a
         // theme this Pano cannot run is replaced by the bundled one (the configured name is not touched).
         val id = servedThemeId(requestedId, _installedThemeList)
@@ -713,7 +713,9 @@ class UIManager(
                 )
                 throw e
             }
-            licenseManager.setActivePremiumTheme(theme.id, normalizedVersion, theme.hash.lowercase())
+            if (trackActive) {
+                licenseManager.setActivePremiumTheme(theme.id, normalizedVersion, theme.hash.lowercase())
+            }
             // Persist the JWT into the theme folder so the bun process can re-read it
             // after the host's renewal sweep refreshes the cache mid-flight. Env vars are
             // a one-shot delivery channel; without this file the theme runtime would only
@@ -725,11 +727,64 @@ class UIManager(
 
         // Free theme (or non-theme UI like setup-ui / panel-ui): clear premium bookkeeping
         // so the renewal sweep does not try to refresh a theme that's no longer running.
-        if (theme != null && !theme.premium) {
+        if (theme != null && !theme.premium && trackActive) {
             licenseManager.clearActivePremiumTheme()
         }
         startUI(id, uiFolder, port)
     }
+
+    /**
+     * Starts [id] as a demo preview theme (see [com.panomc.platform.ui.DemoThemeManager]) next to the
+     * active theme and returns its port. A premium theme is licensed like any other start, but it does
+     * not become the active premium theme: the active one keeps its renewal and fallback. Throws like
+     * [startUI].
+     */
+    suspend fun startPreviewTheme(id: String): Int {
+        runningPort(id)?.let { return it }
+
+        startUI(id, trackActive = false)
+
+        return runningPort(id) ?: throw IllegalStateException("Theme '$id' exited while starting.")
+    }
+
+    /** The port of the running UI process [id], null when it is not running. */
+    fun runningPort(id: String): Int? = startedUIList.find { it.id == id && it.process.isAlive }?.port
+
+    /**
+     * Renews the license of the running preview theme [id] at the JWT's half-life and writes it to the theme
+     * folder, where its process reads it again. A free theme or a license that is not due is left alone.
+     */
+    suspend fun refreshPreviewThemeLicense(id: String) {
+        val theme = _installedThemeList.find { it.id == id } ?: return
+
+        if (!theme.premium) {
+            return
+        }
+
+        val jwt = licenseManager.renewThemeLicenseIfDue(theme.id, theme.version.removePrefix("v"), theme.hash.lowercase())
+            ?: return
+
+        writeThemeLicenseFile(theme.id, jwt.rawJwt)
+    }
+
+    /**
+     * A proxy to the preview theme on [port], with the interceptors of the site route plus [extra]
+     * (the preview banner). Its cache headers are [demoCachePolicy]'s, see there.
+     */
+    fun createPreviewProxyHandler(id: String, port: Int, extra: List<ProxyInterceptor>): Handler<RoutingContext> {
+        val proxy = HttpProxy.reverseProxy(ProxyOptions().setSupportWebSocket(true), httpClient)
+
+        proxy.addInterceptor(demoCacheControlInterceptor)
+        proxy.addInterceptor(forwardedProtoInterceptor)
+        extra.forEach { proxy.addInterceptor(it) }
+        proxy.addInterceptor(upstreamRetryInterceptor(id))
+        proxy.origin(port, "127.0.0.1")
+
+        return ProxyHandler.create(proxy)
+    }
+
+    /** Whether the demo theme previews are on: Pano runs with --demo and `demo-themes.enabled` is set. */
+    fun demoThemesEnabled(): Boolean = Main.IS_DEMO && configManager.config.effectiveDemoThemes.enabled
 
     /**
      * Blocking entry point for code paths that aren't in a coroutine (boot init,
@@ -1413,6 +1468,25 @@ class UIManager(
         }
     }
 
+    /**
+     * The site's cache headers while demo theme previews are on: the themes share file names outside
+     * `/_app/immutable/` (`/style.css`, `/_app/version.json`, ...) on one host, so a shared or browser
+     * cache must never keep one theme's copy for another theme's visitor.
+     */
+    private val demoCacheControlInterceptor = object : ProxyInterceptor {
+        override fun handleProxyResponse(context: ProxyContext): Future<Void> {
+            val response = context.response()
+
+            demoCachePolicy(
+                path = context.request().proxiedRequest().path() ?: "",
+                statusCode = response.statusCode,
+                contentType = response.headers().get("Content-Type"),
+            )?.let { response.putHeader("Cache-Control", it) }
+
+            return context.sendResponse()
+        }
+    }
+
     fun activateSetupUI(router: Router) {
         if (_activatedUIList.containsKey(Route.Type.SETUP_UI)) {
             return
@@ -1540,7 +1614,7 @@ class UIManager(
         val siteUI = HttpProxy.reverseProxy(ProxyOptions().setSupportWebSocket(true), httpClient)
 
         if (!external) {
-            siteUI.addInterceptor(uiCacheControlInterceptor)
+            siteUI.addInterceptor(if (demoThemesEnabled()) demoCacheControlInterceptor else uiCacheControlInterceptor)
         }
 
         siteUI.addInterceptor(forwardedProtoInterceptor)
@@ -1900,6 +1974,27 @@ class UIManager(
                 else -> null
             }
         }
+
+        /**
+         * The `Cache-Control` of a theme response while demo theme previews are on, null to keep the
+         * upstream's. Content-hashed files stay immutable, HTML is never stored, and everything else
+         * is `no-store`, because the same path is a different file in another theme.
+         */
+        internal fun demoCachePolicy(path: String, statusCode: Int, contentType: String?): String? {
+            val isHtml = contentType?.contains("text/html", ignoreCase = true) == true
+
+            return when {
+                isHtml -> "no-store"
+
+                statusCode in 200..299 && DEMO_HASHED_PATH_REGEX.containsMatchIn(path) -> null
+
+                LIB_HASHED_PATH_REGEX.containsMatchIn(path) && statusCode in 200..299 -> IMMUTABLE_CACHE_CONTROL
+
+                else -> "no-store"
+            }
+        }
+
+        private val DEMO_HASHED_PATH_REGEX = Regex("^/_app/immutable/")
 
         /**
          * Catch-all behind the theme proxy route (order 5) for the moments no UI owns the wildcard

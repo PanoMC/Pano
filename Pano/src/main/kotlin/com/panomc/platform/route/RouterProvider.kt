@@ -188,6 +188,9 @@ class RouterProvider private constructor(
             .order(2)
             .handler(usageModeGateHandler.create())
 
+        // Demo theme previews (--demo + demo-themes.enabled): /theme/<id> and the page proxy to a preview theme, order 3.
+        applicationContext.getBean(com.panomc.platform.ui.DemoThemeManager::class.java).register(router)
+
         val routerEventHandlers = PluginEventManager.getPanoEventListeners<RouterEventListener>()
 
         routerEventHandlers.forEach { eventHandler ->

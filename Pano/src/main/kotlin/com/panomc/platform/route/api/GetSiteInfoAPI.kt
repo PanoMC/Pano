@@ -34,7 +34,8 @@ class GetSiteInfoAPI(
     private val pluginUiManager: PluginUiManager,
     private val databaseManager: DatabaseManager,
     private val uiManager: UIManager,
-    private val authProvider: AuthProvider
+    private val authProvider: AuthProvider,
+    private val demoThemeManager: com.panomc.platform.ui.DemoThemeManager
 ) : Api() {
     override val paths = listOf(Path("/site-info", RouteType.GET))
 
@@ -151,12 +152,15 @@ class GetSiteInfoAPI(
         response["emailEnabled"] = config.email.enabled
         response["isDemo"] = Main.IS_DEMO
 
+        // The demo's theme preview (DemoThemeManager) answers with the previewed theme's data; else the active theme.
+        val themeId = demoThemeManager.themeFor(context)
+
         val themeSettingsProperty = databaseManager.systemPropertyDao.getByOption(THEME_SETTINGS, sqlClient)
 
         var themeSettings = JsonObject()
 
         if (themeSettingsProperty != null) {
-            val currentThemeSettings = JsonObject(themeSettingsProperty.value).getJsonObject(uiManager.activeTheme)
+            val currentThemeSettings = JsonObject(themeSettingsProperty.value).getJsonObject(themeId)
 
             if (currentThemeSettings != null) {
                 themeSettings = currentThemeSettings
@@ -169,7 +173,7 @@ class GetSiteInfoAPI(
         // own default. Its own property: saving the theme settings replaces that whole object (doc 01 section 9).
         response["homePage"] = ThemeCompatibility.homeValueFor(
             databaseManager.systemPropertyDao.getByOption(HOME_PAGE, sqlClient)?.value,
-            uiManager.activeTheme
+            themeId
         )
 
         return Successful(response)

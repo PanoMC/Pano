@@ -109,6 +109,18 @@ data class PanoConfig(
     // which is missing this block still deserialises the field to null. Read it through effectiveFrontend.
     @SerializedName("frontend") var frontend: FrontendConfig? = FrontendConfig(),
 
+    // Demo installs only (started with --demo), so it has no migration: an install without the block
+    // deserialises it to null and the feature is off. Read it through effectiveDemoThemes.
+    @ConfigComment(
+        "Theme previews for a public demo (only used when Pano runs with --demo):",
+        "  enabled           - true serves /theme/<id>: it remembers the theme in a cookie and the site",
+        "                      is shown with that theme to that visitor; /theme/exit goes back.",
+        "  themes            - the installed theme ids that can be previewed.",
+        "  max-running       - how many preview themes may run at once; the least recently used stops.",
+        "  idle-stop-minutes - a preview theme nobody used for this long is stopped."
+    )
+    @SerializedName("demo-themes") var demoThemes: DemoThemesConfig? = null,
+
     @ConfigSection("Email (SMTP)")
     @ConfigComment(
         "Optional during setup; configurable later via Panel → Settings → Platform.",
@@ -283,6 +295,9 @@ data class PanoConfig(
 
     /** [frontend] with the missing-block case resolved to the defaults. */
     val effectiveFrontend: FrontendConfig get() = frontend ?: FrontendConfig()
+
+    /** [demoThemes] with the missing-block case resolved to the defaults (off). */
+    val effectiveDemoThemes: DemoThemesConfig get() = demoThemes ?: DemoThemesConfig()
 
     /** [localNode] with the missing-block case resolved to the defaults. Always read it through this. */
     val effectiveLocalNode: LocalNodeConfig get() = localNode ?: LocalNodeConfig()
@@ -611,6 +626,13 @@ data class PanoConfig(
             /** [mode] as an enum; a hand-edited or unknown value counts as THEME. */
             val parsedMode: FrontendMode get() = FrontendMode.parse(mode)
         }
+
+        data class DemoThemesConfig(
+            @SerializedName("enabled") var enabled: Boolean = false,
+            @SerializedName("themes") var themes: List<String>? = emptyList(),
+            @SerializedName("max-running") var maxRunning: Int = 5,
+            @SerializedName("idle-stop-minutes") var idleStopMinutes: Int = 30
+        )
 
         data class WebhooksConfig(
             @SerializedName("allow-private-targets") var allowPrivateTargets: Boolean = false

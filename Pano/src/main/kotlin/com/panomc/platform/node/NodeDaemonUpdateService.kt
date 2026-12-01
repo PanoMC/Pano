@@ -140,6 +140,8 @@ class NodeDaemonUpdateService(
      * shows its "update available" with. False when Pano has no jar to serve.
      */
     suspend fun isUpdateAvailable(node: Node): Boolean {
+        if (node.managedBy == com.panomc.platform.node.NodeManagedBy.PANO_HOST) return false
+
         val served = nodeJarProvider.sha256()
 
         return NodeUpdateAvailability.isAvailable(node.version, Main.VERSION, nodeManager.getJarSha256(node.id), served)
@@ -175,6 +177,11 @@ class NodeDaemonUpdateService(
 
         // The connected object carries what this hello just reported (version, protocol).
         val node = nodeManager.getConnectedNodeById(nodeId) ?: return
+
+        // A Pano Host node runs the pano-node of its container image: panomc.com updates it, never this Pano.
+        if (node.managedBy == com.panomc.platform.node.NodeManagedBy.PANO_HOST) {
+            return
+        }
 
         val served = nodeJarProvider.sha256() ?: return
 

@@ -1058,8 +1058,13 @@ class NodeDaemon(
         }
 
         connection.on(NodeProtocol.Inbound.SELF_UPDATE) { text ->
-            selfUpdateService.handle(gson.fromJson(text, SelfUpdateMessage::class.java))
-        }
+            // A Pano Host container runs the pano-node its image ships (pinned by the control plane): a jar swapped in
+            // here would be gone at the next container start, and the exit to load it counts as a crash.
+            if (hostMc != null) {
+                logger.info("Ignoring a self-update from Pano: this Pano Host runtime is updated with its image.")
+            } else {
+                selfUpdateService.handle(gson.fromJson(text, SelfUpdateMessage::class.java))
+            }
         }
 
         NodeProtocol.Inbound.FILE_OPERATIONS.forEach { operation ->

@@ -648,6 +648,9 @@ class Main : CoroutineVerticle() {
         logger.info("Initializing Pano Host integration")
 
         panoHostManager.announceCapabilities()
+
+        // Linked Pano Host Minecraft servers: unlisted ones become unavailable, never deleted.
+        applicationContext.getBean(com.panomc.platform.hosted.PanoHostNodeService::class.java).reconcileInBackground()
     }
 
     /** Arms the webhook timer now that the database is up, so deliveries left from the last run go out at once. */

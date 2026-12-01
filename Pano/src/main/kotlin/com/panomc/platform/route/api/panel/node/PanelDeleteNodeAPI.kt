@@ -6,6 +6,7 @@ import com.panomc.platform.auth.panel.permission.ManageNodesPermission
 import com.panomc.platform.db.DatabaseManager
 import com.panomc.platform.error.CurrentPasswordNotCorrect
 import com.panomc.platform.error.NotExists
+import com.panomc.platform.error.NodeManagedByPanoHost
 import com.panomc.platform.model.*
 import com.panomc.platform.node.NodeRemovalService
 import io.vertx.ext.web.RoutingContext
@@ -68,6 +69,11 @@ class PanelDeleteNodeAPI(
         val sqlClient = getSqlClient()
 
         val node = databaseManager.nodeDao.getById(id, sqlClient) ?: throw NotExists()
+
+        // A Pano Host server is unlinked or deleted on panomc.com; the panel never drops it.
+        if (node.managedBy != null) {
+            throw NodeManagedByPanoHost()
+        }
 
         val userId = authProvider.getUserIdFromRoutingContext(context)
 

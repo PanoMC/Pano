@@ -34,8 +34,11 @@ class PanelGetNodesAPI(
     private val nodeManager: NodeManager,
     private val nodeJarProvider: NodeJarProvider,
     private val nodeUpdateProgressStore: NodeUpdateProgressStore,
-    private val configManager: com.panomc.platform.config.ConfigManager
+    private val configManager: com.panomc.platform.config.ConfigManager,
+    private val panoHostNodeService: com.panomc.platform.hosted.PanoHostNodeService
 ) : PanelApi() {
+    private fun panoHostNodeManageUrl(workloadId: String?): String? = panoHostNodeService.manageUrl(workloadId)
+
     override val usageModes = UsageMode.WITH_SERVERS
 
     override val paths = listOf(Path("/nodes", RouteType.GET))
@@ -76,6 +79,8 @@ class PanelGetNodesAPI(
                 .put("jarSha256", jarSha256)
                 // A local node left over on a Pano that now runs on Pano Host: kept, never started.
                 .put("localUnavailable", hosted && node.kind == com.panomc.platform.node.NodeKind.LOCAL)
+                // Pano Host managed node: where it is managed (the control plane's link, null = the panel's own).
+                .put("hostManageUrl", if (node.managedBy != null) panoHostNodeManageUrl(node.hostWorkloadId) else null)
                 // `{ version, status, percent, message }` while its daemon updates, else null, and
                 // the version an update installs (null for a development build) (SM-77).
                 .put("updateProgress", nodeUpdateProgressStore.get(node.id)?.toNodeJsonObject())

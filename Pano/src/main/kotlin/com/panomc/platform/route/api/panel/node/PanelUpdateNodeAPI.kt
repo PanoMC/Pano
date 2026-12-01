@@ -7,6 +7,7 @@ import com.panomc.platform.auth.panel.permission.ManageNodesPermission
 import com.panomc.platform.db.DatabaseManager
 import com.panomc.platform.error.BadRequest
 import com.panomc.platform.error.NotExists
+import com.panomc.platform.error.NodeManagedByPanoHost
 import com.panomc.platform.model.*
 import com.panomc.platform.panel.PanelRealtimeHub
 import io.vertx.ext.web.RoutingContext
@@ -58,8 +59,11 @@ class PanelUpdateNodeAPI(
 
         val sqlClient = getSqlClient()
 
-        if (!databaseManager.nodeDao.existsById(id, sqlClient)) {
-            throw NotExists()
+        val node = databaseManager.nodeDao.getById(id, sqlClient) ?: throw NotExists()
+
+        // Renamed on panomc.com only, like everything about its connection.
+        if (node.managedBy != null) {
+            throw NodeManagedByPanoHost()
         }
 
         databaseManager.nodeDao.updateNameById(id, name, sqlClient)

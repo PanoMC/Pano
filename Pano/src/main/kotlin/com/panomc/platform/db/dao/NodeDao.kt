@@ -2,6 +2,7 @@ package com.panomc.platform.db.dao
 
 import com.panomc.platform.db.Dao
 import com.panomc.platform.db.model.Node
+import com.panomc.platform.node.NodeManagedBy
 import com.panomc.platform.node.NodeRuntime
 import com.panomc.platform.node.NodeStatus
 import com.panomc.platform.node.dto.NodeResources
@@ -100,6 +101,33 @@ abstract class NodeDao : Dao<Node>(Node::class.java) {
     abstract suspend fun updateResourcesById(
         id: Long,
         resources: NodeResources,
+        sqlClient: SqlClient
+    )
+
+    /** The Pano Host managed node of [workloadId] (host-api.md §Pano pairing), if it ever paired. */
+    abstract suspend fun getByHostWorkloadId(
+        workloadId: String,
+        sqlClient: SqlClient
+    ): Node?
+
+    abstract suspend fun getAllManaged(
+        managedBy: NodeManagedBy,
+        sqlClient: SqlClient
+    ): List<Node>
+
+    /**
+     * A managed node paired again (new token from the control plane): takes [node]'s new AES key and
+     * host facts, approves it and clears `hostUnavailable`. Name, workload and servers stay.
+     */
+    abstract suspend fun updateHostPairingById(
+        id: Long,
+        node: Node,
+        sqlClient: SqlClient
+    )
+
+    abstract suspend fun updateHostUnavailableById(
+        id: Long,
+        unavailable: Boolean,
         sqlClient: SqlClient
     )
 

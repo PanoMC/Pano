@@ -49,6 +49,15 @@ class FakeControlPlane(private val vertx: Vertx, val secret: String, private val
     /** Handover codes `/platform/authorize` accepts once → the platform row it answers with. */
     val platformCodes = ConcurrentHashMap<String, JsonObject>()
 
+    /** Node pairing tokens `nodes/verify` accepts once → its grant (host-api.md §Pano pairing). */
+    val nodeTokens = ConcurrentHashMap<String, JsonObject>()
+
+    /** `GET /host/instance/nodes` rows. */
+    var nodes = io.vertx.core.json.JsonArray()
+
+    /** workloadId → nodeId reported through `…/paired`. */
+    val pairedNodes = ConcurrentHashMap<String, Long>()
+
     private lateinit var server: HttpServer
     var port = 0
         private set
@@ -75,6 +84,18 @@ class FakeControlPlane(private val vertx: Vertx, val secret: String, private val
                             websiteUrl?.let { put("websiteUrl", it) }
                             platformApiUrl?.let { put("platformApiUrl", it) }
                         })
+                    req.path() == "$prefix/host/instance/nodes" && req.method().name() == "GET" ->
+                        if (auth != "Bearer $secret") error(401, "INVALID_TOKEN") else ok(JsonObject().put("nodes", nodes))
+                    req.path() == "$prefix/host/instance/nodes/verify" ->
+                        if (auth != "Bearer $secret") error(401, "INVALID_TOKEN")
+                        else if (body?.fieldNames() != setOf("token")) error(400, "BAD_REQUEST")
+                        else nodeTokens.remove(body.getString("token"))?.let { ok(it) } ?: error(400, "INVALID_TOKEN")
+                    req.path().startsWith("$prefix/host/instance/nodes/") && req.path().endsWith("/paired") -> {
+                        val workloadId = req.path().removePrefix("$prefix/host/instance/nodes/").removeSuffix("/paired")
+                        if (auth != "Bearer $secret") error(401, "INVALID_TOKEN")
+                        else if (body?.fieldNames() != setOf("nodeId")) error(400, "BAD_REQUEST")
+                        else { pairedNodes[workloadId] = body.getLong("nodeId"); ok(JsonObject().put("state", "PAIRED")) }
+                    }
                     req.path() == "$prefix/platform/authorize" -> {
                         val code = body?.getString("code")
                         val version = body?.getString("version")

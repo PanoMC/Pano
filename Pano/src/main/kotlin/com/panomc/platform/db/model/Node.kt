@@ -3,6 +3,7 @@ package com.panomc.platform.db.model
 import com.panomc.platform.db.DBEntity
 import com.panomc.platform.node.NodeBootstrap
 import com.panomc.platform.node.NodeKind
+import com.panomc.platform.node.NodeManagedBy
 import com.panomc.platform.node.NodeRuntime
 import com.panomc.platform.node.NodeStatus
 import com.panomc.platform.node.dto.NodeResources
@@ -52,7 +53,20 @@ data class Node(
      * powers behind it.
      * Deleting that server uninstalls the agent and drops this row.
      */
-    var agent: Boolean = false
+    var agent: Boolean = false,
+    /**
+     * Who owns this node's connection: null = this Pano (paired by code, bootstrap token or agent code),
+     * [NodeManagedBy.PANO_HOST] = a Pano Host Minecraft server paired by the control plane. A managed node
+     * is renamed, unlinked and deleted on panomc.com only.
+     */
+    var managedBy: NodeManagedBy? = null,
+    /** The Pano Host workload this managed node runs (one node per linked Minecraft server). */
+    var hostWorkloadId: String? = null,
+    /**
+     * The control plane no longer lists this managed node (unlinked, revoked, deleted). Its row and servers
+     * are kept, never silently deleted, but it is refused on the socket until it pairs again.
+     */
+    var hostUnavailable: Boolean = false
 ) : DBEntity() {
     /**
      * JSON view of this node that is safe to hand out over the panel API and the panel WebSocket.

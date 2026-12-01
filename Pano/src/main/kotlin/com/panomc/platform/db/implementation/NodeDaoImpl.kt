@@ -3,6 +3,7 @@ package com.panomc.platform.db.implementation
 import com.panomc.platform.annotation.Dao
 import com.panomc.platform.db.dao.NodeDao
 import com.panomc.platform.db.model.Node
+import com.panomc.platform.node.NodeManagedBy
 import com.panomc.platform.node.NodeRuntime
 import com.panomc.platform.node.NodeStatus
 import com.panomc.platform.node.dto.NodeResources
@@ -42,6 +43,9 @@ class NodeDaoImpl : NodeDao() {
                               `acceptedTime` bigint NOT NULL DEFAULT 0,
                               `lastSeen` bigint NOT NULL DEFAULT 0,
                               `agent` TINYINT(1) NOT NULL DEFAULT 0,
+                              `managedBy` varchar(16) DEFAULT NULL,
+                              `hostWorkloadId` varchar(64) DEFAULT NULL,
+                              `hostUnavailable` TINYINT(1) NOT NULL DEFAULT 0,
                               PRIMARY KEY (`id`),
                               UNIQUE KEY `idx_node_uuid` (`uuid`)
                             ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='Hosts running the Pano node daemon.';
@@ -56,8 +60,9 @@ class NodeDaoImpl : NodeDao() {
             "INSERT INTO `${getTablePrefix() + tableName}` " +
                     "(`uuid`, `name`, `kind`, `bootstrap`, `runtime`, `status`, `approved`, `version`, " +
                     "`protocolVersion`, `os`, `arch`, `hostname`, `remoteAddress`, `dataPath`, `aesKey`, " +
-                    "`resources`, `addedTime`, `acceptedTime`, `lastSeen`, `agent`) " +
-                    "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"
+                    "`resources`, `addedTime`, `acceptedTime`, `lastSeen`, `agent`, " +
+                    "`managedBy`, `hostWorkloadId`, `hostUnavailable`) " +
+                    "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"
 
         val rows: RowSet<Row> = sqlClient
             .preparedQuery(query)
@@ -82,7 +87,10 @@ class NodeDaoImpl : NodeDao() {
                     node.addedTime,
                     node.acceptedTime,
                     node.lastSeen,
-                    if (node.agent) 1 else 0
+                    if (node.agent) 1 else 0,
+                    node.managedBy?.name,
+                    node.hostWorkloadId,
+                    if (node.hostUnavailable) 1 else 0
                 )
             )
             .coAwait()
@@ -258,6 +266,66 @@ class NodeDaoImpl : NodeDao() {
                     id
                 )
             )
+            .coAwait()
+    }
+
+    override suspend fun getByHostWorkloadId(workloadId: String, sqlClient: SqlClient): Node? {
+        val query = "SELECT ${fields.toTableQuery()} FROM `${getTablePrefix() + tableName}` " +
+                "WHERE `managedBy` = ? AND `hostWorkloadId` = ? ORDER BY `id` ASC LIMIT 1"
+
+        val rows: RowSet<Row> = sqlClient
+            .preparedQuery(query)
+            .execute(Tuple.of(NodeManagedBy.PANO_HOST.name, workloadId))
+            .coAwait()
+
+        return rows.firstOrNull()?.toEntity()
+    }
+
+    override suspend fun getAllManaged(managedBy: NodeManagedBy, sqlClient: SqlClient): List<Node> {
+        val query = "SELECT ${fields.toTableQuery()} FROM `${getTablePrefix() + tableName}` WHERE `managedBy` = ? ORDER BY `id` ASC"
+
+        val rows: RowSet<Row> = sqlClient
+            .preparedQuery(query)
+            .execute(Tuple.of(managedBy.name))
+            .coAwait()
+
+        return rows.toEntities()
+    }
+
+    override suspend fun updateHostPairingById(id: Long, node: Node, sqlClient: SqlClient) {
+        val query = "UPDATE `${getTablePrefix() + tableName}` SET `aesKey` = ?, `name` = ?, `runtime` = ?, " +
+                "`version` = ?, `protocolVersion` = ?, `os` = ?, `arch` = ?, `hostname` = ?, `remoteAddress` = ?, " +
+                "`dataPath` = ?, `approved` = 1, `acceptedTime` = ?, `hostUnavailable` = 0 WHERE `id` = ?"
+
+        sqlClient
+            .preparedQuery(query)
+            .execute(
+                Tuple.from(
+                    listOf(
+                        node.aesKey,
+                        node.name,
+                        node.runtime.name,
+                        node.version,
+                        node.protocolVersion,
+                        node.os,
+                        node.arch,
+                        node.hostname,
+                        node.remoteAddress,
+                        node.dataPath,
+                        node.acceptedTime,
+                        id
+                    )
+                )
+            )
+            .coAwait()
+    }
+
+    override suspend fun updateHostUnavailableById(id: Long, unavailable: Boolean, sqlClient: SqlClient) {
+        val query = "UPDATE `${getTablePrefix() + tableName}` SET `hostUnavailable` = ? WHERE `id` = ?"
+
+        sqlClient
+            .preparedQuery(query)
+            .execute(Tuple.of(if (unavailable) 1 else 0, id))
             .coAwait()
     }
 

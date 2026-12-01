@@ -328,5 +328,54 @@ class PanoHostClient(
         return HostNotices(notices, manageUrl, websiteUrl, platformApiUrl)
     }
 
+    /** host-api.md §Pano pairing step 3: what a pairing token stands for. */
+    data class HostNodeGrant(val workloadId: String, val name: String?, val label: String?, val managed: Boolean)
+
+    /** One row of `GET /host/instance/nodes`; [state] is `PENDING`, `PAIRED` or `REVOKED`. */
+    data class HostNode(val workloadId: String, val name: String?, val state: String, val manageUrl: String?)
+
+    /**
+     * `POST /host/instance/nodes/verify {token}` → the linked Minecraft server the token was minted for.
+     * Single use on the control plane; `INVALID_TOKEN` (4xx) when unknown, used, expired or another
+     * instance's. The token is never logged.
+     */
+    suspend fun verifyNodeToken(token: String): HostNodeGrant {
+        val data = post("/host/instance/nodes/verify", JsonObject().put("token", token))
+        fun text(key: String) = data.getValue(key)?.toString()?.takeIf { it.isNotBlank() }
+
+        return HostNodeGrant(
+            workloadId = text("workloadId") ?: throw HostApiException(502, "MALFORMED_RESPONSE"),
+            name = text("name"),
+            label = text("label"),
+            managed = data.getValue("managed") as? Boolean ?: true
+        )
+    }
+
+    /** `POST /host/instance/nodes/:workloadId/paired {nodeId}` → the pairing is `PAIRED`. */
+    suspend fun nodePaired(workloadId: String, nodeId: Long) {
+        post(
+            "/host/instance/nodes/" + java.net.URLEncoder.encode(workloadId, Charsets.UTF_8) + "/paired",
+            JsonObject().put("nodeId", nodeId)
+        )
+    }
+
+    /** `GET /host/instance/nodes` → the linked Minecraft servers of this instance (malformed rows dropped). */
+    suspend fun listNodes(): List<HostNode> {
+        val data = request(HttpMethod.GET, "/host/instance/nodes", null)
+        val array = data.getValue("nodes") as? JsonArray ?: throw HostApiException(502, "MALFORMED_RESPONSE")
+
+        return array.mapNotNull { raw ->
+            val json = raw as? JsonObject ?: return@mapNotNull null
+            fun text(key: String) = json.getValue(key)?.toString()?.takeIf { it.isNotBlank() }
+
+            HostNode(
+                workloadId = text("workloadId") ?: return@mapNotNull null,
+                name = text("name"),
+                state = text("state")?.uppercase() ?: "PAIRED",
+                manageUrl = text("manageUrl")?.takeIf { it.startsWith("https://", true) || it.startsWith("http://", true) }
+            )
+        }
+    }
+
     fun close() = client.close()
 }

@@ -75,6 +75,12 @@ class NodeConnectAPI(
             return NeedPermission()
         }
 
+        // A Pano Host node the control plane no longer lists: kept with its servers, but shut out
+        // until it pairs again with a fresh token.
+        if (node.hostUnavailable) {
+            return NeedPermission()
+        }
+
         // Node protocol 9: the node's nonce for this connection's frame session. A node that has
         // announced 9 always sends one, so a connection without it is refused: that is what keeps
         // a sniffed token from opening an old-style socket on which recorded frames would pass.

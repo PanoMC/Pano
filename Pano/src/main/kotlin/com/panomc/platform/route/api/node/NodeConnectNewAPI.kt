@@ -13,7 +13,10 @@ import com.panomc.platform.model.*
 import com.panomc.platform.node.AgentNodeDirectory
 import com.panomc.platform.node.NodeBootstrap
 import com.panomc.platform.node.NodeBootstrapTokenStore
+import com.panomc.platform.hosted.PanoHostNodeService
 import com.panomc.platform.node.NodeKind
+import com.panomc.platform.node.NodeManagedBy
+import com.panomc.platform.node.NodeManager
 import com.panomc.platform.node.NodePairingCodeManager
 import com.panomc.platform.node.NodeProtocol
 import com.panomc.platform.node.NodeRuntime
@@ -62,6 +65,9 @@ import com.panomc.platform.util.UsageMode
  * credited with the server the agent creates. With `managed-servers.accept-agent-links` off (SM-77)
  * an agent code is refused exactly like a wrong code; node pairing codes and bootstrap tokens are
  * not affected.
+ *
+ * A fourth, Pano Host only: a `hostToken` the control plane handed both this instance's linked
+ * Minecraft server and the control plane itself (host-api.md §Pano pairing), see [pairHostNode].
  */
 @Endpoint
 class NodeConnectNewAPI(
@@ -74,7 +80,9 @@ class NodeConnectNewAPI(
     private val panelRealtimeHub: PanelRealtimeHub,
     private val authProvider: AuthProvider,
     private val agentNodeDirectory: AgentNodeDirectory,
-    private val configManager: ConfigManager
+    private val configManager: ConfigManager,
+    private val panoHostNodeService: PanoHostNodeService,
+    private val nodeManager: NodeManager
 ) : Api() {
     override val usageModes = UsageMode.WITH_SERVERS
 
@@ -91,6 +99,8 @@ class NodeConnectNewAPI(
                     objectSchema()
                         .optionalProperty("pairingCode", stringSchema())
                         .optionalProperty("bootstrapToken", stringSchema())
+                        // Pano Host pairing (host-api.md §Pano pairing): the control plane's token.
+                        .optionalProperty("hostToken", stringSchema())
                         .requiredProperty("name", stringSchema())
                         .requiredProperty("publicKey", stringSchema())
                         .optionalProperty("version", stringSchema())
@@ -114,6 +124,12 @@ class NodeConnectNewAPI(
         }
 
         val data = getParameters(context).body().jsonObject
+
+        val hostToken = data.getString("hostToken")
+
+        if (!hostToken.isNullOrBlank()) {
+            return pairHostNode(context, data, hostToken)
+        }
 
         val bootstrapToken = data.getString("bootstrapToken")
 
@@ -211,6 +227,79 @@ class NodeConnectNewAPI(
                 "encryptionKey" to encryptedAesKey
             )
         )
+    }
+
+    /**
+     * A Pano Host Minecraft server's node (host-api.md §Pano pairing): the token is verified with the
+     * control plane (single use there), then the workload's managed node row is created, or refreshed
+     * with a new key and token when it paired before (re-pair after an unlink / a failed step). Approved
+     * on the spot, no "new node" notification: the owner linked it on panomc.com.
+     */
+    private suspend fun pairHostNode(context: RoutingContext, data: io.vertx.core.json.JsonObject, hostToken: String): Result {
+        val grant = panoHostNodeService.verify(hostToken)
+
+        val encodedAesKey = Aes256GcmUtil.generateBase64Key256()
+        val encryptedAesKey = wrapKey(encodedAesKey, data.getString("publicKey")) ?: throw InvalidPublicKey()
+
+        val now = System.currentTimeMillis()
+        val sqlClient = getSqlClient()
+        val existing = databaseManager.nodeDao.getByHostWorkloadId(grant.workloadId, sqlClient)
+
+        val node = Node(
+            uuid = existing?.uuid ?: UUID.randomUUID().toString(),
+            name = PanoHostNodeService.NODE_NAME,
+            kind = NodeKind.REMOTE,
+            bootstrap = NodeBootstrap.MANUAL,
+            runtime = NodeRuntime.fromId(data.getString("runtime")),
+            status = NodeStatus.OFFLINE,
+            approved = true,
+            version = data.getString("version")?.take(MAX_SHORT_FIELD),
+            protocolVersion = data.getInteger("protocolVersion") ?: NodeProtocol.LEGACY_PROTOCOL_VERSION,
+            os = data.getString("os")?.take(MAX_SHORT_FIELD),
+            arch = data.getString("arch")?.take(MAX_SHORT_FIELD),
+            hostname = data.getString("hostname")?.take(MAX_NAME_LENGTH),
+            remoteAddress = authProvider.getRemoteIP(context),
+            dataPath = data.getString("dataPath")?.take(MAX_PATH_FIELD),
+            aesKey = encodedAesKey,
+            addedTime = now,
+            acceptedTime = now,
+            managedBy = NodeManagedBy.PANO_HOST,
+            hostWorkloadId = grant.workloadId
+        )
+
+        val nodeId = if (existing != null) {
+            // The old key and token die with the re-pair: a socket still open on them is closed.
+            databaseManager.nodeDao.updateHostPairingById(existing.id, node, sqlClient)
+            tokenProvider.invalidateTokensBySubjectAndType(existing.id.toString(), NodeAuthenticationTokenType, sqlClient)
+            nodeManager.closeConnection(existing.id)
+            existing.id
+        } else {
+            databaseManager.nodeDao.add(node, sqlClient)
+        }
+
+        val (token, expireDate) = tokenProvider.generateToken(nodeId.toString(), NodeAuthenticationTokenType)
+
+        tokenProvider.saveToken(token, nodeId.toString(), NodeAuthenticationTokenType, expireDate, sqlClient)
+
+        panoHostNodeService.reportPaired(grant.workloadId, nodeId)
+
+        panelRealtimeHub.notifyNodeUpdated(nodeId)
+
+        return Successful(
+            mapOf(
+                "token" to token,
+                "encryptionKey" to encryptedAesKey
+            )
+        )
+    }
+
+    private fun wrapKey(encodedAesKey: String, publicKey: String?): String? = try {
+        val keySpec = X509EncodedKeySpec(Base64.getDecoder().decode(publicKey))
+        val restoredPublicKey = KeyFactory.getInstance("RSA").generatePublic(keySpec)
+
+        String(Base64.getEncoder().encode(EncryptUtil.encryptData(encodedAesKey, restoredPublicKey)))
+    } catch (_: Exception) {
+        null
     }
 
     companion object {

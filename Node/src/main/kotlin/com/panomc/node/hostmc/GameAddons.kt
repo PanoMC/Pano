@@ -52,6 +52,8 @@ class GeyserSetup(
         if (!config.exists()) {
             configDirectory.mkdirs()
             config.writeText(DEFAULT_CONFIG)
+        } else {
+            config.writeText(withRakNet(config.readText()))
         }
 
         result.put("geyser", true)
@@ -73,9 +75,24 @@ class GeyserSetup(
         fun downloadUrl(project: String, platform: String) =
             "https://download.geysermc.org/v2/projects/$project/versions/latest/builds/latest/downloads/$platform"
 
+        /**
+         * Only UDP 19132 is published (no TCP for NetherNet signaling), so RakNet must listen there: newer Geyser
+         * defaults to `transport: nethernet`, which opens no RakNet socket. `both` keeps RakNet on `port`; NetherNet gets
+         * its own (unpublished) `webrtc-port`.
+         */
         const val DEFAULT_CONFIG = "# Written by Pano Host; Geyser adds its other settings on the first start.\n" +
-            "bedrock:\n  port: 19132\n  clone-remote-port: false\n" +
+            "bedrock:\n  port: 19132\n  clone-remote-port: false\n  transport: both\n  webrtc-port: 19133\n" +
             "remote:\n  auth-type: floodgate\n"
+
+        private val NETHERNET_ONLY = Regex("(?m)^  transport: nethernet[ \\t]*$")
+        private val WEBRTC_PORT_UNSET = Regex("(?m)^  webrtc-port: 0[ \\t]*$")
+
+        /** A config on NetherNet only (Geyser's default) gets [DEFAULT_CONFIG]'s `both`; anything else stays as it is. */
+        fun withRakNet(text: String): String {
+            if (!NETHERNET_ONLY.containsMatchIn(text)) return text
+
+            return text.replace(NETHERNET_ONLY, "  transport: both").replace(WEBRTC_PORT_UNSET, "  webrtc-port: 19133")
+        }
     }
 }
 

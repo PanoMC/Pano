@@ -85,7 +85,7 @@ class GeyserSetup(
  *
  * - Paper / Purpur: `proxies.proxy-protocol: true` in `config/paper-global.yml`;
  * - Fabric / Forge / NeoForge: a proxy-protocol mod in `mods/`, resolved from Modrinth for the
- *   loader and game version ([MOD_PROJECT]);
+ *   loader and game version ([MODS], first match wins; none matches = `false`);
  * - Vanilla / Spigot / Bedrock: not possible; `proxyProtocol: false` tells the control plane to
  *   route without the header.
  *
@@ -123,34 +123,98 @@ class ProxyProtocolSetup(
         val query = "loaders=" + URLEncoder.encode("[\"$loader\"]", Charsets.UTF_8) +
             "&game_versions=" + URLEncoder.encode("[\"$mcVersion\"]", Charsets.UTF_8)
 
-        val versions = try {
-            JsonArray(fetch("https://api.modrinth.com/v2/project/$MOD_PROJECT/version?$query"))
-        } catch (_: Exception) {
-            return false
+        // First mod in the loader's list that has a build for this game version wins.
+        for (mod in MODS[loader].orEmpty()) {
+            val versions = try {
+                JsonArray(fetch("https://api.modrinth.com/v2/project/${mod.project}/version?$query"))
+            } catch (_: Exception) {
+                continue
+            }
+
+            val file = versions.mapNotNull { it as? JsonObject }.firstOrNull()
+                ?.getJsonArray("files")?.mapNotNull { it as? JsonObject }
+                ?.let { files -> files.firstOrNull { it.getBoolean("primary", false) } ?: files.firstOrNull() }
+                ?: continue
+
+            val url = file.getString("url") ?: continue
+
+            if (!url.startsWith("https://cdn.modrinth.com/")) {
+                continue
+            }
+
+            val jar = File(mods, "$MOD_FILE_PREFIX$loader.jar")
+
+            try {
+                mods.mkdirs()
+                download(url, jar, file.getJsonObject("hashes")?.getString("sha1"))
+            } catch (_: Exception) {
+                jar.delete()
+
+                continue
+            }
+
+            mod.config(loader)?.let { (path, text) ->
+                val config = File(directory, path)
+
+                config.parentFile?.mkdirs()
+                config.writeText(text)
+            }
+
+            return true
         }
 
-        val file = versions.mapNotNull { it as? JsonObject }.firstOrNull()
-            ?.getJsonArray("files")?.mapNotNull { it as? JsonObject }
-            ?.let { files -> files.firstOrNull { it.getBoolean("primary", false) } ?: files.firstOrNull() }
-            ?: return false
-
-        val url = file.getString("url") ?: return false
-
-        if (!url.startsWith("https://cdn.modrinth.com/")) {
-            return false
-        }
-
-        mods.mkdirs()
-        download(url, File(mods, "$MOD_FILE_PREFIX$loader.jar"), file.getJsonObject("hashes")?.getString("sha1"))
-
-        return true
+        return false
     }
+
+    /** A Modrinth proxy-protocol mod and the config Pano writes for it (path relative to the server, text). */
+    data class Mod(val project: String, val config: (loader: String) -> Pair<String, String>?)
 
     companion object {
         const val PAPER_GLOBAL = "config/paper-global.yml"
 
-        /** Modrinth project of the proxy-protocol mod for Fabric / Forge / NeoForge. */
-        const val MOD_PROJECT = "proxy-protocol-support"
+        /**
+         * Where the router may connect from: the container's private networks. Loopback may also
+         * connect without the header, so local tools keep working.
+         */
+        val TRUSTED_PROXIES = listOf("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "127.0.0.1/32", "fc00::/7", "::1/128")
+
+        private fun jsonList(values: List<String>) = values.joinToString(", ", "[", "]") { "\"$it\"" }
+
+        /** PanSzelescik/proxy-protocol-support: Fabric/Quilt 1.14 to 26.x, Forge 1.19.x only. Default-deny by IP. */
+        val PROXY_PROTOCOL_SUPPORT = Mod("mfONdVnp") {
+            "config/proxy_protocol_support.json" to "{\n" +
+                "  \"enableProxyProtocol\": true,\n" +
+                "  \"proxyServerIPs\": ${jsonList(TRUSTED_PROXIES)},\n" +
+                "  \"directAccessIPs\": [\"127.0.0.1\", \"::1\"],\n" +
+                "  \"whitelistTCPShieldServers\": false\n}\n"
+        }
+
+        /** Atmerek/HAProxyCompat: NeoForge 1.21 to 26.x, Fabric 1.21.6+ and 26.x. */
+        val HAPROXY_COMPAT = Mod("qepfBTp0") { loader ->
+            if (loader == "neoforge") {
+                "config/haproxycompat-common.toml" to "[general]\n" +
+                    "    enabled = true\n" +
+                    "    require_proxy_protocol = false\n" +
+                    "    trusted_proxies = ${jsonList(TRUSTED_PROXIES)}\n" +
+                    "    log_connections = false\n"
+            } else {
+                "config/haproxycompat.json" to "{\n" +
+                    "  \"enabled\": true,\n" +
+                    "  \"requireProxyProtocol\": false,\n" +
+                    "  \"trustedProxies\": ${jsonList(TRUSTED_PROXIES)},\n" +
+                    "  \"logConnections\": false\n}\n"
+            }
+        }
+
+        /** ProjectsForAll/ProperProxyProtocol: Fabric/Forge/NeoForge 1.20.1, 1.21.1 (Fabric 1.21.11); no config, header optional. */
+        val PROPER_PROXY_PROTOCOL = Mod("VVMQoiHH") { null }
+
+        /** Per loader, in order of preference; checked against the Modrinth API 2026-12-01. */
+        val MODS = mapOf(
+            "fabric" to listOf(PROXY_PROTOCOL_SUPPORT, HAPROXY_COMPAT, PROPER_PROXY_PROTOCOL),
+            "forge" to listOf(PROXY_PROTOCOL_SUPPORT, PROPER_PROXY_PROTOCOL),
+            "neoforge" to listOf(HAPROXY_COMPAT, PROPER_PROXY_PROTOCOL)
+        )
 
         private const val MOD_FILE_PREFIX = "pano-proxy-protocol-"
 

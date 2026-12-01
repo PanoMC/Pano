@@ -147,13 +147,14 @@ class HostMcGameTest {
 
     @Test
     fun `modded servers get the proxy-protocol mod from Modrinth`() {
-        var fetched = ""
+        val fetched = mutableListOf<String>()
         var saved: File? = null
         val setup = ProxyProtocolSetup(
             FakeBackend(serverDir),
             fetch = { url ->
-                fetched = url
-                """[{"files":[{"primary":true,"url":"https://cdn.modrinth.com/data/x/pp.jar","hashes":{"sha1":"aa"}}]}]"""
+                fetched += url
+                if (url.contains(ProxyProtocolSetup.HAPROXY_COMPAT.project)) "[]"
+                else """[{"files":[{"primary":true,"url":"https://cdn.modrinth.com/data/x/pp.jar","hashes":{"sha1":"aa"}}]}]"""
             },
             download = { _, file, _ -> saved = file }
         )
@@ -161,14 +162,39 @@ class HostMcGameTest {
 
         setup.afterInstall("t", request("NEOFORGE"), result)
 
+        // HAProxyCompat has no build: falls back to ProperProxyProtocol.
         assertTrue(result.getBoolean("proxyProtocol"))
-        assertTrue(fetched.startsWith("https://api.modrinth.com/v2/project/${ProxyProtocolSetup.MOD_PROJECT}/version?"))
+        assertEquals(2, fetched.size)
+        assertTrue(fetched[0].startsWith("https://api.modrinth.com/v2/project/${ProxyProtocolSetup.HAPROXY_COMPAT.project}/version?"))
+        assertTrue(fetched[1].contains(ProxyProtocolSetup.PROPER_PROXY_PROTOCOL.project))
         assertEquals("pano-proxy-protocol-neoforge.jar", saved!!.name)
 
         val none = ProxyProtocolSetup(FakeBackend(serverDir), fetch = { "[]" }, download = { _, _, _ -> })
         val missing = JsonObject()
         none.afterInstall("t", request("FORGE"), missing)
         assertFalse(missing.getBoolean("proxyProtocol"))
+
+        val broken = ProxyProtocolSetup(FakeBackend(serverDir), fetch = { throw RuntimeException("down") }, download = { _, _, _ -> })
+        val offline = JsonObject()
+        broken.afterInstall("t", request("FABRIC"), offline)
+        assertFalse(offline.getBoolean("proxyProtocol"))
+    }
+
+    @Test
+    fun `proxy-protocol mods get their config`() {
+        val found = """[{"files":[{"primary":true,"url":"https://cdn.modrinth.com/data/x/pp.jar"}]}]"""
+        val setup = ProxyProtocolSetup(FakeBackend(serverDir), fetch = { found }, download = { _, _, _ -> })
+
+        setup.afterInstall("t", request("FABRIC"), JsonObject())
+
+        val config = JsonObject(File(serverDir, "config/proxy_protocol_support.json").readText())
+        assertTrue(config.getBoolean("enableProxyProtocol"))
+        assertTrue(config.getJsonArray("proxyServerIPs").contains("172.16.0.0/12"))
+
+        setup.afterInstall("t", request("NEOFORGE"), JsonObject())
+        val toml = File(serverDir, "config/haproxycompat-common.toml").readText()
+        assertTrue(toml.contains("require_proxy_protocol = false"))
+        assertTrue(toml.contains("trusted_proxies = [\"10.0.0.0/8\""))
     }
 
     private fun settings(backend: FakeBackend, synced: MutableList<SyncSchedulesMessage> = mutableListOf(), events: HostEvents = HostEvents()):

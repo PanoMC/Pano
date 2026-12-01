@@ -4,7 +4,9 @@ import com.panomc.platform.Main
 import com.panomc.platform.config.ConfigManager
 import com.panomc.platform.config.PanoConfig
 import com.panomc.platform.db.DatabaseManager
+import com.panomc.platform.error.LocalNodeDisabledHosted
 import com.panomc.platform.error.LocalNodeJavaMissing
+import com.panomc.platform.hosted.HostedEnvConfig
 import com.panomc.platform.util.OperatingSystem
 import io.vertx.core.Vertx
 import io.vertx.core.json.JsonObject
@@ -75,6 +77,16 @@ class LocalNodeManager(
         FAILED
     }
 
+    /**
+     * Whether this Pano runs on Pano Host. There a local node is never run, on any package and
+     * whatever config.conf says: servers live apart from the website and come from the Pano Host
+     * account. A test swaps this out.
+     */
+    internal var hosted: () -> Boolean = { HostedEnvConfig.current.isHosted }
+
+    /** `local-node.enabled`, overruled by [hosted]. Every start path reads this, never the config alone. */
+    private fun enabled() = localNodeAllowed(configManager.config.effectiveLocalNode.enabled, hosted())
+
     @Volatile
     private var process: Process? = null
 
@@ -140,6 +152,12 @@ class LocalNodeManager(
      * minted here: the daemon paired once and has its own token in `node-data/config.conf`.
      */
     suspend fun init() {
+        if (hosted()) {
+            logger.info("Pano Host: a local node is never run here; not starting one.")
+
+            return
+        }
+
         val config = configManager.config.effectiveLocalNode
 
         if (!config.enabled) {
@@ -172,6 +190,10 @@ class LocalNodeManager(
      * only created once the daemon itself calls `POST /api/v1/node/connect`, which is moments later.
      */
     suspend fun setup(): JsonObject {
+        if (hosted()) {
+            throw LocalNodeDisabledHosted()
+        }
+
         val config = configManager.config.effectiveLocalNode
 
         if (!config.enabled) {
@@ -217,8 +239,10 @@ class LocalNodeManager(
     private fun status(nodeId: Long?): JsonObject {
         val config = configManager.config.effectiveLocalNode
 
+        val hosted = hosted()
+
         val state = when {
-            !config.enabled -> LocalNodeStatus.DISABLED
+            !localNodeAllowed(config.enabled, hosted) -> LocalNodeStatus.DISABLED
             isRunning() -> LocalNodeStatus.RUNNING
             lastError != null -> LocalNodeStatus.FAILED
             nodeId != null -> LocalNodeStatus.STOPPED
@@ -236,6 +260,9 @@ class LocalNodeManager(
             .put("error", lastError)
             .put("givenUp", givenUp)
             .put("stopWithPano", config.stopWithPano)
+            // On Pano Host the local node is never available; the panel offers Pano Host instead.
+            .put("hosted", hosted)
+            .put("localNodeAvailable", !hosted)
     }
 
     /**
@@ -305,7 +332,7 @@ class LocalNodeManager(
 
         retiring = false
 
-        if (!isRunning() && configManager.config.effectiveLocalNode.enabled && !givenUp && !retired) {
+        if (!isRunning() && enabled() && !givenUp && !retired) {
             scheduleRestart(RESTART_AFTER_UPDATE_MILLIS)
         }
     }
@@ -653,7 +680,7 @@ class LocalNodeManager(
     private fun scheduleRestart(delayMillis: Long) {
         vertx.setTimer(delayMillis) {
             CoroutineScope(vertx.dispatcher()).launch {
-                if (!configManager.config.effectiveLocalNode.enabled || stopping || givenUp || retiring || retired) {
+                if (!enabled() || stopping || givenUp || retiring || retired) {
                     return@launch
                 }
 
@@ -743,6 +770,12 @@ class LocalNodeManager(
         const val RETIRE_EXIT_WAIT_MILLIS = 20_000L
 
         private const val EXIT_POLL_MILLIS = 250L
+
+        /**
+         * Whether a local node may run: `local-node.enabled` and not on Pano Host. Hosted always wins,
+         * so a config.conf carried over from a self-hosted install cannot bring one back.
+         */
+        fun localNodeAllowed(configEnabled: Boolean, hosted: Boolean) = configEnabled && !hosted
 
         /** Whether an exit with [exitCode] means "leave me down" rather than "restart me". */
         fun shouldStayDown(exitCode: Int) = exitCode == RETIRED_EXIT_CODE

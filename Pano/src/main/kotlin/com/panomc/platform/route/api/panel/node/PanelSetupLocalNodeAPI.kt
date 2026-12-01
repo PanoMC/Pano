@@ -45,6 +45,8 @@ class PanelSetupLocalNodeAPI(
         val status = try {
             localNodeManager.setup()
         } catch (exception: Exception) {
+            // LocalNodeDisabledHosted / LocalNodeJavaMissing are Errors (Throwable, not Exception)
+            // and reach the panel with their own code.
             throw BadRequest(extras = mapOf("message" to (exception.message ?: "The local node could not be started.")))
         }
 

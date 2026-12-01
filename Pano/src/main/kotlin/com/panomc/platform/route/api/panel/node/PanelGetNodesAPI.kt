@@ -56,6 +56,9 @@ class PanelGetNodesAPI(
 
         val localNodeManaged = com.panomc.platform.route.api.panel.compatibility.CompatibilityPayload.localNodeManaged(configManager.config)
 
+        // On Pano Host no local node is ever run (the panel offers Pano Host instead).
+        val hosted = com.panomc.platform.hosted.HostedEnvConfig.current.isHosted
+
         val payload = nodes.map { node ->
             val jarSha256 = nodeManager.getJarSha256(node.id)
 
@@ -71,6 +74,8 @@ class PanelGetNodesAPI(
                     com.panomc.platform.server.feature.ServerFeatureResolver.unreachableNodeInfo(node, localNodeManaged)
                 )
                 .put("jarSha256", jarSha256)
+                // A local node left over on a Pano that now runs on Pano Host: kept, never started.
+                .put("localUnavailable", hosted && node.kind == com.panomc.platform.node.NodeKind.LOCAL)
                 // `{ version, status, percent, message }` while its daemon updates, else null, and
                 // the version an update installs (null for a development build) (SM-77).
                 .put("updateProgress", nodeUpdateProgressStore.get(node.id)?.toNodeJsonObject())
@@ -86,6 +91,13 @@ class PanelGetNodesAPI(
                 )
         }
 
-        return Successful(mapOf("nodes" to JsonArray(payload), "platformVersion" to Main.VERSION))
+        return Successful(
+            mapOf(
+                "nodes" to JsonArray(payload),
+                "platformVersion" to Main.VERSION,
+                "hosted" to hosted,
+                "localNodeAvailable" to !hosted
+            )
+        )
     }
 }

@@ -527,6 +527,8 @@ class NodeDaemon(
 
         if (hostMc != null) {
             JvmHeap.fixedHeapMb = hostMc.heapMb
+            // `/tmp` is noexec in the container; `/data/node` is exec-able and hidden from the file manager.
+            com.panomc.node.server.ServerProcess.tmpDir = java.io.File(hostMc.stateDir, "tmp")
 
             hostMcRuntime = HostMcRuntime(hostMc, hostMcBackend(), reporter, logger, hostMcServices()).also { it.start() }
 
@@ -1057,6 +1059,7 @@ class NodeDaemon(
 
         connection.on(NodeProtocol.Inbound.SELF_UPDATE) { text ->
             selfUpdateService.handle(gson.fromJson(text, SelfUpdateMessage::class.java))
+        }
         }
 
         NodeProtocol.Inbound.FILE_OPERATIONS.forEach { operation ->

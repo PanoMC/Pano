@@ -1656,6 +1656,13 @@ class ServerProcess(
         /** Keeps jansi's colour escapes in a piped stdout; see [buildCommand]. */
         const val ANSI_PASSTHROUGH = "-Djansi.passthrough=true"
 
+        /**
+         * A host-mc container: the server's temp dir inside `/data`, because the container's `/tmp` is mounted noexec and
+         * Netty's native transport (epoll) unpacks its library there. Null = the JVM default.
+         */
+        @Volatile
+        var tmpDir: java.io.File? = null
+
         fun buildCommand(javaPath: String, jarName: String, spec: ServerSpec, javaMajor: Int? = null): List<String> {
             // Bedrock Dedicated is Mojang's own Linux binary, which loads its libraries from its
             // directory; `env` sets that without a shell.
@@ -1686,6 +1693,10 @@ class ServerProcess(
             // so their console came out plain. Passthrough leaves the escapes in for
             // ConsoleLineParser; a server that does not use jansi never reads the property.
             command.add(ANSI_PASSTHROUGH)
+            tmpDir?.let { dir ->
+                dir.mkdirs()
+                command.add("-Djava.io.tmpdir=${dir.absolutePath}")
+            }
             command.addAll(launchSafeJvmArgs(spec.jvmArgs))
             command.add("-jar")
             command.add(jarName)

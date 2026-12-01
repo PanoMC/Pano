@@ -9,6 +9,8 @@ import com.panomc.node.task.TaskSink
 import com.panomc.node.util.NodeLogger
 import io.vertx.core.json.JsonObject
 import java.io.File
+import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
 
 /**
  * Everything a host-mc node adds to an ordinary daemon: the control socket, the controller behind
@@ -47,19 +49,45 @@ class HostMcRuntime(
         heapMb = config.heapMb
     )
 
+    val settings = HostServerSettings(backend, config.stateDir, events, services.syncSchedules)
+
     private val socket = ControlSocketServer(config.controlSocket, controller, events, logger)
+
+    private val timer = Executors.newSingleThreadScheduledExecutor { runnable ->
+        Thread(runnable, "pano-host-timer").apply { isDaemon = true }
+    }
 
     init {
         config.stateDir.mkdirs()
 
+        install.addNative(
+            HostSoftwareResolver.BEDROCK,
+            BedrockInstaller(backend, reporter, services.registerServer, services.serverName)
+        )
+        install.addStep(GeyserSetup(backend))
+        install.addStep(ProxyProtocolSetup(backend))
+
         controller.registerOp("install") { taskId, params -> install.run(taskId, params) }
+
+        settings.register(controller)
     }
 
     fun start() {
+        runCatching { settings.restoreSchedules() }
+            .onFailure { logger.warn("Could not restore the schedules: ${it.message}") }
+
+        timer.scheduleAtFixedRate(
+            { runCatching { settings.tickBackups() } },
+            BACKUP_TICK_SECONDS,
+            BACKUP_TICK_SECONDS,
+            TimeUnit.SECONDS
+        )
+
         socket.start()
     }
 
     fun stop() {
+        timer.shutdownNow()
         socket.stop()
         controller.shutdown()
     }
@@ -76,6 +104,11 @@ class HostMcRuntime(
         }
 
         events.publish("state", JsonObject().put("state", state).put("exitCode", exitCode))
+
+        // What the owner changed while the server was stopped (op, ban, whitelist) goes in now.
+        if (state == "RUNNING") {
+            timer.execute { runCatching { settings.flushPending() } }
+        }
     }
 
     companion object {
@@ -84,5 +117,7 @@ class HostMcRuntime(
 
         /** An install for another server than the one a single-server node runs. */
         const val SINGLE_SERVER = "SINGLE_SERVER"
+
+        private const val BACKUP_TICK_SECONDS = 20L
     }
 }

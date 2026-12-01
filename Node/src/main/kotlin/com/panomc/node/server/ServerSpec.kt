@@ -41,6 +41,9 @@ data class ServerSpec(
      */
     val isProxy: Boolean get() = software.lowercase() in PROXY_SOFTWARE
 
+    /** A server that is a native binary rather than a jar (Bedrock Dedicated): no Java is chosen for it. */
+    val isNative: Boolean get() = software.equals(BEDROCK_SOFTWARE, ignoreCase = true)
+
     /** The console line that stops this server cleanly. */
     val stopCommand: String get() = if (isProxy) "end" else "stop"
 
@@ -62,5 +65,7 @@ data class ServerSpec(
         const val DEFAULT_JAR = "server.jar"
 
         val PROXY_SOFTWARE = setOf("velocity", "bungeecord", "waterfall")
+
+        const val BEDROCK_SOFTWARE = "bedrock"
     }
 }

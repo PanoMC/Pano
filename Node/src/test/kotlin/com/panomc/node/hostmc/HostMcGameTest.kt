@@ -1,0 +1,270 @@
+package com.panomc.node.hostmc
+
+import com.panomc.node.net.SyncSchedulesMessage
+import com.panomc.node.server.ServerProcess
+import com.panomc.node.server.ServerProperties
+import com.panomc.node.server.ServerSpec
+import io.vertx.core.json.JsonArray
+import io.vertx.core.json.JsonObject
+import org.junit.jupiter.api.Assertions.assertEquals
+import org.junit.jupiter.api.Assertions.assertFalse
+import org.junit.jupiter.api.Assertions.assertTrue
+import org.junit.jupiter.api.Test
+import org.junit.jupiter.api.io.TempDir
+import java.io.File
+import java.time.ZoneOffset
+import java.time.ZonedDateTime
+import java.util.zip.ZipEntry
+import java.util.zip.ZipOutputStream
+
+class HostMcGameTest {
+    @TempDir
+    lateinit var dir: File
+
+    private val serverDir get() = File(dir, "servers/main")
+
+    private fun request(software: String, geyser: Boolean = false, version: String = "1.21.4") =
+        HostInstall.Request(software, version, null, geyser, true)
+
+    @Test
+    fun `bedrock is refused on arm64`() {
+        val installer = BedrockInstaller(FakeBackend(serverDir), FrameSink(), { _, _ -> }, { "x" }, arch = { "aarch64" })
+
+        val error = runCatching { installer.install("t", request("BEDROCK", version = "1.21.50.07")) }.exceptionOrNull()
+
+        assertEquals("BEDROCK_ARCH_UNSUPPORTED", (error as ControlException).code)
+    }
+
+    @Test
+    fun `bedrock unpacks the zip, keeps the owner's files and registers a native server`() {
+        serverDir.mkdirs()
+        File(serverDir, "server.properties").writeText("server-name=Mine\n")
+
+        val zip = File(dir, "bedrock.zip")
+        ZipOutputStream(zip.outputStream()).use { out ->
+            mapOf("bedrock_server" to "ELF", "server.properties" to "server-name=Dedicated Server\n", "behavior_packs/a.json" to "{}")
+                .forEach { (name, text) ->
+                    out.putNextEntry(ZipEntry(name))
+                    out.write(text.toByteArray())
+                    out.closeEntry()
+                }
+        }
+
+        var registered: ServerSpec? = null
+        var downloaded: String? = null
+        val installer = BedrockInstaller(
+            FakeBackend(serverDir), FrameSink(), { _, spec -> registered = spec }, { "kabuk" },
+            download = { url, file -> downloaded = url; zip.copyTo(file, overwrite = true) },
+            arch = { "x64" }
+        )
+
+        installer.install("t", request("BEDROCK", version = "1.21.50.07"))
+
+        assertEquals("https://www.minecraft.net/bedrockdedicatedserver/bin-linux/bedrock-server-1.21.50.07.zip", downloaded)
+        assertEquals("server-name=Mine\n", File(serverDir, "server.properties").readText())
+        assertTrue(File(serverDir, "behavior_packs/a.json").isFile)
+        assertEquals("bedrock", registered!!.software)
+        assertEquals("bedrock_server", registered!!.jar)
+        assertTrue(registered!!.isNative)
+        assertEquals(listOf("/usr/bin/env", "LD_LIBRARY_PATH=.", "./bedrock_server"), ServerProcess.buildCommand("java", "bedrock_server", registered!!))
+    }
+
+    @Test
+    fun `bedrock latest comes from Mojang's download API and nowhere else`() {
+        val api = """{"result":{"links":[{"downloadType":"serverBedrockWindows","downloadUrl":"https://www.minecraft.net/w.zip"},
+            {"downloadType":"serverBedrockLinux","downloadUrl":"https://www.minecraft.net/bin-linux/bedrock-server-1.21.60.10.zip"}]}}"""
+        val installer = BedrockInstaller(FakeBackend(serverDir), FrameSink(), { _, _ -> }, { "x" }, fetch = { api })
+
+        assertEquals("https://www.minecraft.net/bin-linux/bedrock-server-1.21.60.10.zip", installer.resolve("latest"))
+
+        val evil = BedrockInstaller(FakeBackend(serverDir), FrameSink(), { _, _ -> }, { "x" },
+            fetch = { """{"result":{"links":[{"downloadType":"serverBedrockLinux","downloadUrl":"https://evil.example/b.zip"}]}}""" })
+
+        assertEquals("UPSTREAM_REFUSED", (runCatching { evil.resolve("latest") }.exceptionOrNull() as ControlException).code)
+    }
+
+    @Test
+    fun `geyser and floodgate go in as plugins and come out again`() {
+        val urls = mutableListOf<String>()
+        val setup = GeyserSetup(FakeBackend(serverDir)) { url, file -> urls += url; file.parentFile.mkdirs(); file.writeText("jar") }
+        val result = JsonObject()
+
+        setup.afterInstall("t", request("PAPER", geyser = true), result)
+
+        assertTrue(result.getBoolean("geyser"))
+        assertTrue(File(serverDir, "plugins/Geyser-Spigot.jar").isFile)
+        assertTrue(File(serverDir, "plugins/floodgate-spigot.jar").isFile)
+        assertTrue(File(serverDir, "plugins/Geyser-Spigot/config.yml").readText().contains("auth-type: floodgate"))
+        assertEquals(
+            "https://download.geysermc.org/v2/projects/geyser/versions/latest/builds/latest/downloads/spigot",
+            urls.first()
+        )
+
+        setup.afterInstall("t", request("PAPER", geyser = false), result)
+
+        assertFalse(result.getBoolean("geyser"))
+        assertFalse(File(serverDir, "plugins/Geyser-Spigot.jar").exists())
+        assertFalse(File(serverDir, "plugins/floodgate-spigot.jar").exists())
+    }
+
+    @Test
+    fun `geyser on fabric is a mod`() {
+        val setup = GeyserSetup(FakeBackend(serverDir)) { _, file -> file.parentFile.mkdirs(); file.writeText("jar") }
+
+        setup.afterInstall("t", request("FABRIC", geyser = true), JsonObject())
+
+        assertTrue(File(serverDir, "mods/Geyser-Fabric.jar").isFile)
+        assertTrue(File(serverDir, "config/Geyser-Fabric/config.yml").isFile)
+    }
+
+    @Test
+    fun `paper reads PROXY protocol after the install, vanilla cannot`() {
+        val setup = ProxyProtocolSetup(FakeBackend(serverDir), fetch = { "[]" }, download = { _, _, _ -> })
+        val paper = JsonObject()
+
+        setup.afterInstall("t", request("PAPER"), paper)
+
+        assertTrue(paper.getBoolean("proxyProtocol"))
+        assertTrue(File(serverDir, "config/paper-global.yml").readText().contains("  proxy-protocol: true"))
+
+        val vanilla = JsonObject()
+        setup.afterInstall("t", request("VANILLA"), vanilla)
+        assertFalse(vanilla.getBoolean("proxyProtocol"))
+    }
+
+    @Test
+    fun `an existing paper config keeps its other lines`() {
+        val text = "_version: 29\nproxies:\n  bungee-cord:\n    online-mode: true\n  proxy-protocol: false\n  velocity:\n    enabled: false\nscoreboards: {}\n"
+        val updated = ProxyProtocolSetup.withProxyProtocol(text)
+
+        assertTrue(updated.contains("  proxy-protocol: true"))
+        assertFalse(updated.contains("proxy-protocol: false"))
+        assertTrue(updated.contains("    online-mode: true"))
+
+        assertTrue(ProxyProtocolSetup.withProxyProtocol("a: 1\n").endsWith("proxies:\n  proxy-protocol: true\n"))
+        assertTrue(ProxyProtocolSetup.withProxyProtocol("proxies:\n  velocity:\n    enabled: false\n").contains("proxies:\n  proxy-protocol: true"))
+    }
+
+    @Test
+    fun `modded servers get the proxy-protocol mod from Modrinth`() {
+        var fetched = ""
+        var saved: File? = null
+        val setup = ProxyProtocolSetup(
+            FakeBackend(serverDir),
+            fetch = { url ->
+                fetched = url
+                """[{"files":[{"primary":true,"url":"https://cdn.modrinth.com/data/x/pp.jar","hashes":{"sha1":"aa"}}]}]"""
+            },
+            download = { _, file, _ -> saved = file }
+        )
+        val result = JsonObject()
+
+        setup.afterInstall("t", request("NEOFORGE"), result)
+
+        assertTrue(result.getBoolean("proxyProtocol"))
+        assertTrue(fetched.startsWith("https://api.modrinth.com/v2/project/${ProxyProtocolSetup.MOD_PROJECT}/version?"))
+        assertEquals("pano-proxy-protocol-neoforge.jar", saved!!.name)
+
+        val none = ProxyProtocolSetup(FakeBackend(serverDir), fetch = { "[]" }, download = { _, _, _ -> })
+        val missing = JsonObject()
+        none.afterInstall("t", request("FORGE"), missing)
+        assertFalse(missing.getBoolean("proxyProtocol"))
+    }
+
+    private fun settings(backend: FakeBackend, synced: MutableList<SyncSchedulesMessage> = mutableListOf(), events: HostEvents = HostEvents()):
+        Pair<HostMcController, HostServerSettings> {
+        val (controller, _) = controllerFor(backend, events)
+        val settings = HostServerSettings(backend, File(dir, "node"), events) { synced += it }
+        settings.register(controller)
+        return controller to settings
+    }
+
+    @Test
+    fun `properties are read and written through the allow-list only`() {
+        serverDir.mkdirs()
+        File(serverDir, "server.properties").writeText("motd=Hi\nserver-port=25565\nrcon.password=x\n")
+        val (controller, _) = settings(FakeBackend(serverDir).apply { installed = true; state = "STOPPED" })
+
+        val values = call(controller, "properties.get").body.getJsonObject("result")
+        assertEquals("Hi", values.getString("motd"))
+        assertFalse(values.containsKey("server-port"))
+        assertFalse(values.containsKey("rcon.password"))
+
+        assertEquals("INVALID_INPUT", errorCode(call(controller, "properties.put", JsonObject().put("values", JsonObject().put("server-port", "1")))))
+        assertEquals(200, call(controller, "properties.put", JsonObject().put("values", JsonObject().put("max-players", 50))).status)
+        assertEquals("50", ServerProperties.read(File(serverDir, "server.properties"))["max-players"])
+        assertEquals("25565", ServerProperties.read(File(serverDir, "server.properties"))["server-port"])
+    }
+
+    @Test
+    fun `player changes are commands when running and wait for the start when stopped`() {
+        val backend = FakeBackend(serverDir).apply { installed = true; software = "paper"; state = "RUNNING" }
+        val (controller, settings) = settings(backend)
+
+        call(controller, "players.op", JsonObject().put("name", "Notch").put("op", true))
+        call(controller, "players.ban", JsonObject().put("name", "Griefer").put("ban", true).put("reason", "tnt\nspam"))
+        call(controller, "players.whitelist", JsonObject().put("name", "Steve").put("add", true))
+        assertEquals(listOf("op Notch", "ban Griefer tnt spam", "whitelist add Steve"), backend.commands)
+        assertEquals("INVALID_INPUT", errorCode(call(controller, "players.op", JsonObject().put("name", "bad name;").put("op", true))))
+
+        backend.state = "STOPPED"
+        backend.commands.clear()
+
+        val queued = call(controller, "players.op", JsonObject().put("name", "Alex").put("op", false)).body.getJsonObject("result")
+        assertEquals(true, queued.getBoolean("pending"))
+        assertEquals(JsonArray().add("deop Alex"), call(controller, "players.list").body.getJsonObject("result").getJsonArray("pending"))
+
+        backend.state = "RUNNING"
+        settings.flushPending()
+        assertTrue("deop Alex" in backend.commands)
+        assertEquals(JsonArray(), call(controller, "players.list").body.getJsonObject("result").getJsonArray("pending"))
+
+        backend.state = "STOPPED"
+        call(controller, "players.whitelistMode", JsonObject().put("enabled", true))
+        assertEquals("true", ServerProperties.read(File(serverDir, "server.properties"))["white-list"])
+    }
+
+    @Test
+    fun `bedrock uses the allow list and has no ban`() {
+        val backend = FakeBackend(serverDir).apply { installed = true; software = "bedrock"; state = "RUNNING" }
+        val (controller, _) = settings(backend)
+
+        call(controller, "players.whitelist", JsonObject().put("name", "Cool Player").put("add", true))
+        assertEquals(listOf("allowlist add \"Cool Player\""), backend.commands)
+        assertEquals("UNSUPPORTED", errorCode(call(controller, "players.ban", JsonObject().put("name", "x").put("ban", true))))
+    }
+
+    @Test
+    fun `schedules are stored, synced to the runner and backups become events`() {
+        val synced = mutableListOf<SyncSchedulesMessage>()
+        val events = HostEvents()
+        val subscription = events.subscribe()
+        val (controller, settings) = settings(FakeBackend(serverDir), synced, events)
+
+        val restart = call(controller, "schedules.put", JsonObject().put("cron", "0 4 * * *").put("action", "restart"))
+            .body.getJsonObject("result")
+        call(controller, "schedules.put", JsonObject().put("id", "b1").put("cron", "30 3 * * *").put("action", "backup").put("timezone", "UTC"))
+        assertEquals("INVALID_INPUT", errorCode(call(controller, "schedules.put", JsonObject().put("cron", "nope").put("action", "restart"))))
+        assertEquals("INVALID_INPUT", errorCode(call(controller, "schedules.put", JsonObject().put("cron", "0 4 * * *").put("action", "command"))))
+
+        assertEquals(2, call(controller, "schedules.list").body.getJsonArray("result").size())
+
+        val last = synced.last()
+        assertEquals("main", last.serverUuid)
+        assertEquals(1, last.schedules!!.size)
+        assertEquals("POWER", last.schedules!!.single().tasks!!.single().kind)
+
+        val at = ZonedDateTime.of(2026, 12, 1, 3, 30, 5, 0, ZoneOffset.UTC).toInstant().toEpochMilli()
+        settings.tickBackups(at)
+        settings.tickBackups(at + 1000)
+
+        val event = subscription.next(100)!!
+        assertEquals("schedule", event.getString("type"))
+        assertEquals("b1", event.getString("id"))
+        assertEquals(null, subscription.next(10))
+
+        call(controller, "schedules.delete", JsonObject().put("id", restart.getString("id")))
+        assertEquals(1, call(controller, "schedules.list").body.getJsonArray("result").size())
+        assertEquals(0, synced.last().schedules!!.size)
+    }
+}

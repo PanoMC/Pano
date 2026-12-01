@@ -693,7 +693,7 @@ class ServerProcess(
         // Read before anything is chosen, because it is the only statement of what this jar needs
         // that cannot be wrong: a proxy's version number says nothing about its class files, and
         // starting a Java 25 build on Java 21 is a crash loop rather than a failure.
-        val required = JarJavaRequirement.of(jar)
+        val required = if (spec.isNative) null else JarJavaRequirement.of(jar)
 
         val automatic = spec.javaMajor <= ServerSpec.AUTO_JAVA_MAJOR
 
@@ -716,7 +716,8 @@ class ServerProcess(
 
         // In a container the image brings the Java; the host's runtimes are not what runs the
         // server, so none is downloaded for it and none has to be installed here.
-        val containerised = runtime.id != ProcessRuntime.ID
+        // A native server (Bedrock Dedicated) runs no Java at all: it takes the same no-Java path.
+        val containerised = runtime.id != ProcessRuntime.ID || spec.isNative
 
         if (decision == JavaNeed.Decision.DOWNLOAD && downloads != null && !containerised) {
             setState(ServerProcessState.STARTING, exitCode = null)
@@ -789,7 +790,7 @@ class ServerProcess(
         reachedRunning = false
         startupFailed = false
 
-        launchedJavaHome = if (runtime.id == ProcessRuntime.ID) javaRuntime.path else null
+        launchedJavaHome = if (runtime.id == ProcessRuntime.ID && !spec.isNative) javaRuntime.path else null
 
         // A start is how an adopted server gets its pipes back: whatever was inherited is gone by
         // now (a start is only accepted from STOPPED or CRASHED), and this run is an ordinary one.
@@ -1556,12 +1557,15 @@ class ServerProcess(
         /** What a Minecraft server prints once it has finished loading. */
         const val READY_MARKER = "Done ("
 
+        /** Bedrock Dedicated's "up" line. */
+        const val BEDROCK_READY_MARKER = "Server started."
+
         /**
          * The lines that mean "up": the game servers and Velocity print `Done (…)!`, BungeeCord and
          * Waterfall print `Listening on /0.0.0.0:25577` and nothing else -- a proxy waited on the
          * first marker alone sat in STARTING until the timeout let it through.
          */
-        val READY_MARKERS = listOf(READY_MARKER, "Listening on ")
+        val READY_MARKERS = listOf(READY_MARKER, "Listening on ", BEDROCK_READY_MARKER)
 
         fun isReadyLine(line: String): Boolean = READY_MARKERS.any { line.contains(it) }
 
@@ -1653,6 +1657,12 @@ class ServerProcess(
         const val ANSI_PASSTHROUGH = "-Djansi.passthrough=true"
 
         fun buildCommand(javaPath: String, jarName: String, spec: ServerSpec, javaMajor: Int? = null): List<String> {
+            // Bedrock Dedicated is Mojang's own Linux binary, which loads its libraries from its
+            // directory; `env` sets that without a shell.
+            if (spec.isNative) {
+                return listOf("/usr/bin/env", "LD_LIBRARY_PATH=.", "./$jarName")
+            }
+
             val command = mutableListOf(javaPath)
 
             // The setting is the whole process; the heap gets it minus the JVM's own share, starts

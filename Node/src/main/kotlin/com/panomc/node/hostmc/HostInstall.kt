@@ -53,9 +53,22 @@ class HostInstall(
 
     fun run(taskId: String, params: JsonObject) {
         val request = parse(params)
-        val kind = KIND
+        val result = installServer(taskId, request)
 
-        reporter.running(taskId, HostMcConfig.SERVER_ID, kind, 1, "Preparing ${request.software.lowercase()} ${request.mcVersion}")
+        runSteps(taskId, request, result)
+
+        reporter.done(
+            taskId,
+            HostMcConfig.SERVER_ID,
+            KIND,
+            "Installed ${request.software.lowercase()} ${request.mcVersion}",
+            result
+        )
+    }
+
+    /** The server files of [request] (no steps, no DONE): also what a modpack's loader is installed with. */
+    fun installServer(taskId: String, request: Request): JsonObject {
+        reporter.running(taskId, HostMcConfig.SERVER_ID, KIND, 1, "Preparing ${request.software.lowercase()} ${request.mcVersion}")
 
         val native = natives[request.software]
 
@@ -65,20 +78,15 @@ class HostInstall(
             installJava(taskId, request)
         }
 
-        val result = JsonObject()
+        return JsonObject()
             .put("software", request.software)
             .put("mcVersion", request.mcVersion)
             .put("build", request.build)
+    }
 
+    /** Geyser, PROXY protocol, …: what every install does once the files are in place. */
+    fun runSteps(taskId: String, request: Request, result: JsonObject) {
         steps.forEach { it.afterInstall(taskId, request, result) }
-
-        reporter.done(
-            taskId,
-            HostMcConfig.SERVER_ID,
-            kind,
-            "Installed ${request.software.lowercase()} ${request.mcVersion}",
-            result
-        )
     }
 
     private fun installJava(taskId: String, request: Request) {

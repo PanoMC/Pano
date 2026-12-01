@@ -51,6 +51,8 @@ class HostMcRuntime(
 
     val settings = HostServerSettings(backend, config.stateDir, events, services.syncSchedules)
 
+    val content = HostContent(backend, install, reporter, config.stateDir, services.installPlugin, controller::terminal)
+
     private val socket = ControlSocketServer(config.controlSocket, controller, events, logger)
 
     private val timer = Executors.newSingleThreadScheduledExecutor { runnable ->
@@ -70,6 +72,7 @@ class HostMcRuntime(
         controller.registerOp("install") { taskId, params -> install.run(taskId, params) }
 
         settings.register(controller)
+        content.register(controller)
     }
 
     fun start() {

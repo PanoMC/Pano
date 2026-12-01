@@ -2,7 +2,7 @@
 # container a Portal runs per Minecraft workload (`ghcr.io/panomc/pano-node:<version>-mc`).
 #
 # Same jar as the plain image, started with PANO_NODE_RUNTIME=host-mc. Differences:
-# - tini is PID 1, so the server's zombies are reaped and SIGTERM reaches pano-node;
+# - tini (PID 1, or a subreaper under docker --init) reaps the server's zombies and SIGTERM reaches pano-node;
 # - no JDK for the servers: the agent mounts the shared JREs read-only at /opt/java/<major>;
 #   the JRE below runs pano-node only, capped at 128 MB (PANO_NODE_JVM_OPTS);
 # - libcurl for Bedrock Dedicated (x86-64 only; Mojang ships no arm64 build);
@@ -28,6 +28,7 @@ ENV JAVA_HOME=/opt/pano-node-jre \
 
 ENV PANO_NODE_DATA=/data \
     PANO_NODE_RUNTIME=host-mc \
+    TINI_SUBREAPER=1 \
     PANO_NODE_SINGLE_SERVER=true \
     PANO_NODE_CONTROL_SOCKET=/run/pano-node/control.sock \
     PANO_NODE_JAVA_DIR=/opt/java \

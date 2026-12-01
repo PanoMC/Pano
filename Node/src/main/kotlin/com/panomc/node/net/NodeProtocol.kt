@@ -250,5 +250,11 @@ object NodeProtocol {
          * boot clean-up that changed them (SM-63), so Pano's stored copy never lags.
          */
         const val NODE_JAVA_RUNTIMES = "NODE_JAVA_RUNTIMES"
+
+        /**
+         * A Pano Host node was unlinked by its Portal agent (`NODE_UNPAIR`): sent once, right before
+         * the socket closes, so Pano marks the node unavailable at once instead of at its next boot.
+         */
+        const val NODE_UNPAIRED = "NODE_UNPAIRED"
     }
 }

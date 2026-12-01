@@ -9,6 +9,7 @@ import com.panomc.platform.db.model.Node
 import com.panomc.platform.error.InstallationRequired
 import com.panomc.platform.error.InvalidNodePairingCode
 import com.panomc.platform.error.InvalidPublicKey
+import com.panomc.platform.error.NotExists
 import com.panomc.platform.model.*
 import com.panomc.platform.node.AgentNodeDirectory
 import com.panomc.platform.node.NodeBootstrap
@@ -84,7 +85,9 @@ class NodeConnectNewAPI(
     private val panoHostNodeService: PanoHostNodeService,
     private val nodeManager: NodeManager
 ) : Api() {
-    override val usageModes = UsageMode.WITH_SERVERS
+    // Every mode: a Pano Host node pairs in any of them (a WEBSITE-only Pano then becomes BOTH). The
+    // other pairing ways keep the servers-only gate, checked in [handle] with the gate's own 404.
+    override val usageModes = UsageMode.ALL
 
     override val paths = listOf(Path("/node/connect", RouteType.POST))
 
@@ -129,6 +132,10 @@ class NodeConnectNewAPI(
 
         if (!hostToken.isNullOrBlank()) {
             return pairHostNode(context, data, hostToken)
+        }
+
+        if (configManager.config.effectiveUsageMode !in UsageMode.WITH_SERVERS) {
+            throw NotExists()
         }
 
         val bootstrapToken = data.getString("bootstrapToken")
@@ -282,6 +289,8 @@ class NodeConnectNewAPI(
         tokenProvider.saveToken(token, nodeId.toString(), NodeAuthenticationTokenType, expireDate, sqlClient)
 
         panoHostNodeService.reportPaired(grant.workloadId, nodeId)
+
+        panoHostNodeService.ensureServersVisible()
 
         panelRealtimeHub.notifyNodeUpdated(nodeId)
 

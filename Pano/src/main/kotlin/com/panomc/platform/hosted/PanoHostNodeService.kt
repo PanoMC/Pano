@@ -1,5 +1,6 @@
 package com.panomc.platform.hosted
 
+import com.panomc.platform.config.ConfigManager
 import com.panomc.platform.db.DatabaseManager
 import com.panomc.platform.db.model.Node
 import com.panomc.platform.error.InvalidToken
@@ -7,6 +8,7 @@ import com.panomc.platform.error.PanoHostUnavailable
 import com.panomc.platform.node.NodeManagedBy
 import com.panomc.platform.node.NodeManager
 import com.panomc.platform.panel.PanelRealtimeHub
+import com.panomc.platform.util.UsageMode
 import io.vertx.core.Vertx
 import io.vertx.kotlin.coroutines.dispatcher
 import kotlinx.coroutines.CancellationException
@@ -37,6 +39,7 @@ import java.util.concurrent.ConcurrentHashMap
 class PanoHostNodeService(
     private val vertx: Vertx,
     private val databaseManager: DatabaseManager,
+    private val configManager: ConfigManager,
     private val applicationContext: AnnotationConfigApplicationContext,
     private val logger: Logger
 ) {
@@ -65,6 +68,16 @@ class PanoHostNodeService(
                 }
                 .toMap()
         }
+
+        /**
+         * The usage mode after a Pano Host node paired: a WEBSITE-only Pano becomes BOTH so its Servers
+         * section appears; null = unchanged. WEBSITE → BOTH keeps the theme running, so nothing else moves
+         * (the panel's settings save only starts or stops the theme around SERVERS).
+         */
+        fun usageModeAfterPairing(current: UsageMode): UsageMode? = if (current == UsageMode.WEBSITE) UsageMode.BOTH else null
+
+        /** Whether a `NODE_UNPAIRED` from [node] changes anything: managed by Pano Host and not already unavailable. */
+        fun shouldMarkUnpaired(node: Node): Boolean = node.managedBy == NodeManagedBy.PANO_HOST && !node.hostUnavailable
     }
 
     // Looked up lazily: both reach (through the panel hub) back to beans that need the node layer.
@@ -121,6 +134,33 @@ class PanoHostNodeService(
                 }
             }
         }
+    }
+
+    /** A WEBSITE-only Pano switches to BOTH once a Pano Host node paired (see [usageModeAfterPairing]). */
+    fun ensureServersVisible() {
+        val next = usageModeAfterPairing(configManager.config.effectiveUsageMode) ?: return
+
+        configManager.config.usageMode = next
+        configManager.saveConfig()
+
+        logger.info("Pano Host: a Minecraft server was linked, usage mode is now {}", next)
+    }
+
+    /**
+     * `NODE_UNPAIRED` from a managed node: unavailable at once (kept with its servers, refused on the
+     * socket, the node closes it itself) until it pairs again. Own nodes are ignored.
+     */
+    suspend fun markUnpaired(node: Node) {
+        val sqlClient = databaseManager.getSqlClient()
+        val stored = databaseManager.nodeDao.getById(node.id, sqlClient) ?: return
+
+        if (!shouldMarkUnpaired(stored)) return
+
+        databaseManager.nodeDao.updateHostUnavailableById(stored.id, true, sqlClient)
+        node.hostUnavailable = true
+
+        panelRealtimeHub.notifyNodeUpdated(stored.id)
+        logger.info("Pano Host: managed node #{} was unlinked (kept, unavailable)", stored.id)
     }
 
     /** Boot: reconciles the managed nodes with `GET /host/instance/nodes` in the background. */

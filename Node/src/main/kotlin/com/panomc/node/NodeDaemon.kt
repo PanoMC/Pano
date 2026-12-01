@@ -861,6 +861,9 @@ class NodeDaemon(
         override fun pair(panoUrl: String, token: String): JsonObject = pairWithHostToken(panoUrl, token)
 
         override fun unpair(): JsonObject {
+            // Best effort: Pano's boot reconcile with the control plane catches an unlink it missed.
+            connection.send(NodeProtocol.Outbound.NODE_UNPAIRED, JsonObject())
+            connection.drain(UNPAIR_DRAIN_MILLIS)
             connection.stop()
 
             config.token = ""
@@ -1778,6 +1781,9 @@ class NodeDaemon(
 
     companion object {
         const val METRICS_INTERVAL_MILLIS = 10_000L
+
+        /** How long an unpair waits for `NODE_UNPAIRED` to be written before the socket closes. */
+        const val UNPAIR_DRAIN_MILLIS = 3_000L
 
         /** The one key [hostMetricsSchedule] is asked about; never a server uuid (those are UUIDs). */
         const val HOST_METRICS_KEY = "@host"

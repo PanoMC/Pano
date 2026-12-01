@@ -3,6 +3,7 @@ package com.panomc.platform.hosted
 import com.panomc.platform.db.model.Node
 import com.panomc.platform.node.NodeKind
 import com.panomc.platform.node.NodeManagedBy
+import com.panomc.platform.util.TextUtil.convertToSnakeCase
 import io.vertx.core.Vertx
 import io.vertx.core.json.JsonArray
 import io.vertx.core.json.JsonObject
@@ -93,5 +94,27 @@ class PanoHostNodeTest {
 
         assertEquals(mapOf(2L to true, 3L to true, 4L to false), PanoHostNodeService.reconcile(local, listed))
         assertTrue(PanoHostNodeService.reconcile(local.filter { !it.hostUnavailable }.take(1), listed).isEmpty())
+    }
+
+    @Test
+    fun `a WEBSITE-only Pano becomes BOTH after a Pano Host pairing, other modes stay`() {
+        assertEquals(com.panomc.platform.util.UsageMode.BOTH, PanoHostNodeService.usageModeAfterPairing(com.panomc.platform.util.UsageMode.WEBSITE))
+        assertNull(PanoHostNodeService.usageModeAfterPairing(com.panomc.platform.util.UsageMode.BOTH))
+        assertNull(PanoHostNodeService.usageModeAfterPairing(com.panomc.platform.util.UsageMode.SERVERS))
+    }
+
+    @Test
+    fun `an unpair only marks a linked Pano Host node, never an own one`() {
+        assertTrue(PanoHostNodeService.shouldMarkUnpaired(node(1, "mc-1")))
+        assertFalse(PanoHostNodeService.shouldMarkUnpaired(node(2, "mc-2", unavailable = true)))
+        assertFalse(PanoHostNodeService.shouldMarkUnpaired(node(3, null, managed = false)))
+    }
+
+    @Test
+    fun `NODE_UNPAIRED is handled by its own event`() {
+        assertEquals(
+            "NODE_UNPAIRED",
+            com.panomc.platform.node.event.NodeUnpairedEvent::class.java.simpleName.replace("Event", "").convertToSnakeCase().uppercase()
+        )
     }
 }

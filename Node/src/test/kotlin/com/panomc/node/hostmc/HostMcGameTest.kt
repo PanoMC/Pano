@@ -133,6 +133,21 @@ class HostMcGameTest {
     }
 
     @Test
+    fun `paper 1_18 and older use settings in paper yml`() {
+        assertTrue(ProxyProtocolSetup.legacyPaper("1.18.2"))
+        assertTrue(ProxyProtocolSetup.legacyPaper("1.12"))
+        assertFalse(ProxyProtocolSetup.legacyPaper("1.19"))
+        assertFalse(ProxyProtocolSetup.legacyPaper("26.1"))
+
+        val file = File(serverDir, "paper.yml")
+        serverDir.mkdirs()
+        file.writeText("config-version: 24\nsettings:\n  proxy-protocol: false\n  velocity-support:\n    enabled: false\n")
+        ProxyProtocolSetup.enablePaper(file, "settings")
+        assertTrue(file.readText().contains("settings:\n  proxy-protocol: true"))
+        assertTrue(file.readText().contains("    enabled: false"))
+    }
+
+    @Test
     fun `an existing paper config keeps its other lines`() {
         val text = "_version: 29\nproxies:\n  bungee-cord:\n    online-mode: true\n  proxy-protocol: false\n  velocity:\n    enabled: false\nscoreboards: {}\n"
         val updated = ProxyProtocolSetup.withProxyProtocol(text)

@@ -83,7 +83,8 @@ class GeyserSetup(
  * Real player addresses behind the hostname router: the router sends PROXY protocol v2 only where
  * the server reads it, and this switches the reading on per software.
  *
- * - Paper / Purpur: `proxies.proxy-protocol: true` in `config/paper-global.yml`;
+ * - Paper / Purpur: `proxies.proxy-protocol: true` in `config/paper-global.yml` (1.19+), or
+ *   `settings.proxy-protocol: true` in `paper.yml` (1.18 and older);
  * - Fabric / Forge / NeoForge: a proxy-protocol mod in `mods/`, resolved from Modrinth for the
  *   loader and game version ([MODS], first match wins; none matches = `false`);
  * - Vanilla / Spigot / Bedrock: not possible; `proxyProtocol: false` tells the control plane to
@@ -102,7 +103,11 @@ class ProxyProtocolSetup(
 
         val enabled = when (request.software) {
             "PAPER", "PURPUR" -> {
-                enablePaper(File(directory, PAPER_GLOBAL))
+                if (legacyPaper(request.mcVersion)) {
+                    enablePaper(File(directory, PAPER_LEGACY), "settings")
+                } else {
+                    enablePaper(File(directory, PAPER_GLOBAL))
+                }
 
                 true
             }
@@ -172,6 +177,17 @@ class ProxyProtocolSetup(
     companion object {
         const val PAPER_GLOBAL = "config/paper-global.yml"
 
+        /** Paper 1.18 and older: `settings.proxy-protocol` in `paper.yml` (moved to `proxies` in 1.19). */
+        const val PAPER_LEGACY = "paper.yml"
+
+        fun legacyPaper(mcVersion: String): Boolean {
+            val parts = mcVersion.split('.', '-')
+            val major = parts.getOrNull(0)?.toIntOrNull() ?: return false
+            val minor = parts.getOrNull(1)?.toIntOrNull() ?: return false
+
+            return major == 1 && minor <= 18
+        }
+
         /**
          * Where the router may connect from: the container's private networks. Loopback may also
          * connect without the header, so local tools keep working.
@@ -222,25 +238,25 @@ class ProxyProtocolSetup(
          * Sets `proxies.proxy-protocol: true` in a Paper global config, keeping every other line.
          * A missing file gets just that block: Paper fills in its defaults around it on start.
          */
-        fun enablePaper(file: File) {
+        fun enablePaper(file: File, section: String = "proxies") {
             if (!file.isFile) {
                 file.parentFile?.mkdirs()
-                file.writeText("proxies:\n  proxy-protocol: true\n")
+                file.writeText("$section:\n  proxy-protocol: true\n")
 
                 return
             }
 
-            file.writeText(withProxyProtocol(file.readText()))
+            file.writeText(withProxyProtocol(file.readText(), section))
         }
 
-        fun withProxyProtocol(text: String): String {
+        fun withProxyProtocol(text: String, name: String = "proxies"): String {
             val lines = text.lines().toMutableList()
-            val section = lines.indexOfFirst { it.trimEnd() == "proxies:" }
+            val section = lines.indexOfFirst { it.trimEnd() == "$name:" }
 
             if (section < 0) {
                 val body = text.trimEnd('\n')
 
-                return (if (body.isEmpty()) "" else "$body\n") + "proxies:\n  proxy-protocol: true\n"
+                return (if (body.isEmpty()) "" else "$body\n") + "$name:\n  proxy-protocol: true\n"
             }
 
             var index = section + 1

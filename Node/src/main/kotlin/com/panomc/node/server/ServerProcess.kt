@@ -1658,11 +1658,19 @@ class ServerProcess(
             // The setting is the whole process; the heap gets it minus the JVM's own share, starts
             // small and gives memory back when idle (JvmHeap). The admin's own flags come after
             // these, so one they set on purpose still wins.
-            val heapMb = JvmHeap.heapMb(spec.memoryMb)
+            val fixedHeapMb = JvmHeap.fixedHeapMb
 
-            command.add("-Xms${JvmHeap.initialHeapMb(heapMb)}M")
-            command.add("-Xmx${heapMb}M")
-            command.addAll(JvmHeap.returnMemoryFlags(javaMajor))
+            if (fixedHeapMb != null) {
+                // A host-mc container: the heap is the whole of what the package booked for it.
+                command.add("-Xms${fixedHeapMb}M")
+                command.add("-Xmx${fixedHeapMb}M")
+            } else {
+                val heapMb = JvmHeap.heapMb(spec.memoryMb)
+
+                command.add("-Xms${JvmHeap.initialHeapMb(heapMb)}M")
+                command.add("-Xmx${heapMb}M")
+                command.addAll(JvmHeap.returnMemoryFlags(javaMajor))
+            }
             // CraftBukkit, Spigot up to 1.21.1 and BungeeCord print their colours through jansi,
             // which strips them whenever stdout is not a terminal -- and here it is always a pipe,
             // so their console came out plain. Passthrough leaves the escapes in for

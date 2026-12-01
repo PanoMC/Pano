@@ -165,7 +165,13 @@ object Main {
             )
         }
 
-        if (!config.isPaired() || repair) {
+        // A Pano Host Minecraft container starts unpaired: its Portal agent drives it over the
+        // control socket, and a Pano links it later with NODE_PAIR, if ever.
+        if (options.hostMc != null && !config.isPaired() && !repair) {
+            logger.info("Pano Host Minecraft runtime: not linked to a Pano; serving the control socket only.")
+
+            NodeConfigStore.save(dataDir, config)
+        } else if (!config.isPaired() || repair) {
             if (!pair(vertx, config, options, dataDir, worker)) {
                 vertx.close()
                 instanceLock.release()
@@ -190,7 +196,8 @@ object Main {
             options.runtime,
             options.javaAutoDownload,
             options.toolAutoDownload,
-            agentWorker = worker
+            agentWorker = worker,
+            hostMc = options.hostMc
         )
 
         daemon = started

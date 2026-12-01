@@ -405,6 +405,21 @@ jobs:
             ghcr.io/panomc/pano-node:${{ needs.get_next_version.outputs.new_tag_version }}
             ${{ github.ref_name == 'main' && 'ghcr.io/panomc/pano-node:latest' || '' }}
 
+      # The Pano Host Minecraft runtime (`<version>-mc`): the same jar with tini, libcurl for Bedrock
+      # and PANO_NODE_RUNTIME=host-mc. Both arches, because Portals are amd64 and arm64.
+      - uses: docker/setup-qemu-action@v3
+
+      - name: Build and push ghcr.io/panomc/pano-node (-mc)
+        uses: docker/build-push-action@v6
+        with:
+          context: Node
+          file: Node/Dockerfile.mc
+          platforms: linux/amd64,linux/arm64
+          push: true
+          tags: |
+            ghcr.io/panomc/pano-node:${{ needs.get_next_version.outputs.new_tag_version }}-mc
+            ${{ github.ref_name == 'main' && 'ghcr.io/panomc/pano-node:latest-mc' || '' }}
+
   # Runtime base images, ghcr.io/panomc/pano:runtime-jre<N>: the JRE, tini, the launcher and
   # Bun a Portal runs a Pano Instance with (the release itself lives in the instance's /data). 11 is Pano's
   # minimum and always built; the agent picks the tag from the instance's Java setting. runtime-jre<N>

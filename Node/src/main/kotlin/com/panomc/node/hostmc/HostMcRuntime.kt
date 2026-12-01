@@ -1,0 +1,88 @@
+package com.panomc.node.hostmc
+
+import com.panomc.node.net.InstallPluginMessage
+import com.panomc.node.net.InstallServerMessage
+import com.panomc.node.net.SyncSchedulesMessage
+import com.panomc.node.server.ServerSpec
+import com.panomc.node.task.LoaderInstaller
+import com.panomc.node.task.TaskSink
+import com.panomc.node.util.NodeLogger
+import io.vertx.core.json.JsonObject
+import java.io.File
+
+/**
+ * Everything a host-mc node adds to an ordinary daemon: the control socket, the controller behind
+ * it and the features registered on it. Built by `NodeDaemon` only when `PANO_NODE_RUNTIME=host-mc`.
+ */
+class HostMcRuntime(
+    private val config: HostMcConfig,
+    private val backend: HostMcBackend,
+    private val reporter: TaskSink,
+    private val logger: NodeLogger,
+    private val services: Services,
+    private val resolver: HostSoftwareResolver = HostSoftwareResolver()
+) {
+    /** The node services the features act through, handed over by the daemon. */
+    class Services(
+        val runInstall: (InstallServerMessage, Boolean) -> Unit,
+        val installPlugin: (InstallPluginMessage) -> Unit,
+        val loaderInstaller: LoaderInstaller,
+        val syncSchedules: (SyncSchedulesMessage) -> Unit,
+        val serverName: () -> String,
+        /** Writes server.json and (re-)registers the one server, for installs the node services cannot do. */
+        val registerServer: (File, ServerSpec) -> Unit
+    )
+
+    val events = HostEvents()
+
+    val controller = HostMcController(backend, events, reporter, logger)
+
+    val install = HostInstall(
+        backend = backend,
+        resolver = resolver,
+        reporter = reporter,
+        runInstall = services.runInstall,
+        terminal = controller::terminal,
+        serverName = services.serverName,
+        heapMb = config.heapMb
+    )
+
+    private val socket = ControlSocketServer(config.controlSocket, controller, events, logger)
+
+    init {
+        config.stateDir.mkdirs()
+
+        controller.registerOp("install") { taskId, params -> install.run(taskId, params) }
+    }
+
+    fun start() {
+        socket.start()
+    }
+
+    fun stop() {
+        socket.stop()
+        controller.shutdown()
+    }
+
+    fun onTaskFrame(frame: JsonObject) = controller.onTaskFrame(frame)
+
+    fun onConsoleLine(line: String) {
+        events.publish("console", JsonObject().put("line", line))
+    }
+
+    fun onState(serverUuid: String, state: String, exitCode: Int?) {
+        if (serverUuid != HostMcConfig.SERVER_ID) {
+            return
+        }
+
+        events.publish("state", JsonObject().put("state", state).put("exitCode", exitCode))
+    }
+
+    companion object {
+        /** Who a console line or power action from the Portal agent is attributed to. */
+        const val ISSUER = "pano-host"
+
+        /** An install for another server than the one a single-server node runs. */
+        const val SINGLE_SERVER = "SINGLE_SERVER"
+    }
+}

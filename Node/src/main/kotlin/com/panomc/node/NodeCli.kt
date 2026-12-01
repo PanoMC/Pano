@@ -58,7 +58,12 @@ data class NodeOptions(
      * bind. Written into config.conf's `node.port-range` on start, like `--name`, and announced to
      * Pano in the hello. Null means "keep the config's".
      */
-    val portRange: IntRange? = null
+    val portRange: IntRange? = null,
+    /**
+     * Set when `PANO_NODE_RUNTIME=host-mc`: this daemon is the inside of a Pano Host Minecraft
+     * container (one server, a control socket for the Portal agent, no pairing needed to start).
+     */
+    val hostMc: com.panomc.node.hostmc.HostMcConfig? = null
 ) {
     /** What `--service` was asked to do, if anything. */
     enum class ServiceAction {
@@ -115,7 +120,13 @@ object NodeCli {
     /** Each server in its own container, see `DockerRuntime`. */
     const val DOCKER_RUNTIME = "DOCKER"
 
-    val RUNTIMES = setOf(DEFAULT_RUNTIME, DOCKER_RUNTIME)
+    /**
+     * A Pano Host Minecraft container (`ghcr.io/panomc/pano-node:<v>-mc`): servers run as processes
+     * of this container, and the Portal agent drives the node over its control socket.
+     */
+    const val HOST_MC_RUNTIME = com.panomc.node.hostmc.HostMcConfig.RUNTIME
+
+    val RUNTIMES = setOf(DEFAULT_RUNTIME, DOCKER_RUNTIME, HOST_MC_RUNTIME)
 
     val USAGE = """
         pano-node -- installs and supervises Minecraft servers for a Pano platform.
@@ -225,6 +236,12 @@ object NodeCli {
 
         val givenDataDir = dataDir ?: env(ENV_DATA)?.ifBlank { null }
 
+        val resolvedDataDir = File(givenDataDir ?: DEFAULT_DATA_DIR)
+            .absoluteFile
+            .toPath()
+            .normalize()
+            .toFile()
+
         return NodeOptions(
             agent = resolvedAgent,
             agentServer = resolvedAgentServer,
@@ -234,11 +251,7 @@ object NodeCli {
             platformUrl = (platformUrl ?: env(ENV_URL))?.let { unquote(it) }?.trimEnd('/')?.ifBlank { null },
             pairingCode = (pairingCode ?: env(ENV_PAIR_CODE))?.let { unquote(it) }?.ifBlank { null },
             bootstrapToken = (bootstrapToken ?: env(ENV_BOOTSTRAP_TOKEN))?.trim()?.ifBlank { null },
-            dataDir = File(givenDataDir ?: DEFAULT_DATA_DIR)
-                .absoluteFile
-                .toPath()
-                .normalize()
-                .toFile(),
+            dataDir = resolvedDataDir,
             name = (name ?: env(ENV_NAME))?.trim()?.ifBlank { null },
             runtime = resolvedRuntime,
             service = service,
@@ -247,7 +260,12 @@ object NodeCli {
             toolAutoDownload = env(ENV_TOOL_AUTO_DOWNLOAD)?.let { parseBoolean(ENV_TOOL_AUTO_DOWNLOAD, it) },
             // The variable is only read when the flag is absent, so a flag also covers a broken one.
             portRange = portRange?.let { parsePortRange(PORT_RANGE_FLAG, it) }
-                ?: env(ENV_PORT_RANGE)?.takeIf { it.isNotBlank() }?.let { parsePortRange(ENV_PORT_RANGE, it) }
+                ?: env(ENV_PORT_RANGE)?.takeIf { it.isNotBlank() }?.let { parsePortRange(ENV_PORT_RANGE, it) },
+            hostMc = if (resolvedRuntime == HOST_MC_RUNTIME) {
+                com.panomc.node.hostmc.HostMcConfig.fromEnv(env, resolvedDataDir)
+            } else {
+                null
+            }
         )
     }
 

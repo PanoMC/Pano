@@ -100,6 +100,12 @@ import com.panomc.node.task.UninstallService
 import com.panomc.node.tools.GitToolInstaller
 import com.panomc.node.tools.GitToolResolver
 import com.panomc.node.util.NodeLogger
+import com.panomc.node.hostmc.ControlException
+import com.panomc.node.hostmc.HostMcBackend
+import com.panomc.node.hostmc.HostMcConfig
+import com.panomc.node.hostmc.HostMcRuntime
+import com.panomc.node.net.PlatformEndpoint
+import com.panomc.node.server.JvmHeap
 import io.vertx.core.Vertx
 import io.vertx.core.json.JsonArray
 import io.vertx.core.json.JsonObject
@@ -137,7 +143,9 @@ class NodeDaemon(
     /** `PANO_NODE_TOOL_AUTO_DOWNLOAD`, which beats `node.tool-auto-download` the same way. */
     private val toolAutoDownloadOverride: Boolean? = null,
     /** Whether this daemon is a Pano Agent's worker, started by its launcher (SM-74). */
-    private val agentWorker: Boolean = false
+    private val agentWorker: Boolean = false,
+    /** Set on a Pano Host Minecraft container (`PANO_NODE_RUNTIME=host-mc`), null everywhere else. */
+    private val hostMc: HostMcConfig? = null
 ) : ServerProcessListener {
     /**
      * How this node runs servers.
@@ -152,7 +160,7 @@ class NodeDaemon(
         Thread(runnable, "pano-node-scheduler").apply { isDaemon = true }
     }
 
-    private val javaLocator = JavaRuntimeLocator(dataDir)
+    private val javaLocator = JavaRuntimeLocator(dataDir, listOfNotNull(hostMc?.javaDir))
 
     private val connection = PlatformConnection(vertx, logger, config).apply {
         // Saved at once: from the first sealed connection on, this node insists on them (protocol 9).
@@ -185,7 +193,15 @@ class NodeDaemon(
     // The task reporter drops a server's measured size as each job that rewrote its files ends:
     // a restore, an import, a reinstall or a delete changes it all at once, and five minutes of
     // the previous figure would be five minutes of a wrong one.
-    private val reporter = TaskReporter(connection) { uuid -> diskUsage.invalidate(uuid) }
+    private val reporter = TaskReporter(
+        connection,
+        onServerTaskFinished = { uuid -> diskUsage.invalidate(uuid) },
+        tap = if (hostMc != null) { frame -> hostMcRuntime?.onTaskFrame(frame) } else null
+    )
+
+    /** The control socket side of a host-mc node, built in [start]; null on every other node. */
+    @Volatile
+    private var hostMcRuntime: HostMcRuntime? = null
 
     private val javaResolver = JavaPackageResolver()
 
@@ -509,7 +525,18 @@ class NodeDaemon(
 
         connection.onConnected { onConnected() }
 
-        connection.start()
+        if (hostMc != null) {
+            JvmHeap.fixedHeapMb = hostMc.heapMb
+
+            hostMcRuntime = HostMcRuntime(hostMc, hostMcBackend(), reporter, logger, hostMcServices()).also { it.start() }
+
+            registry.consoleTap = { line -> hostMcRuntime?.onConsoleLine(line) }
+        }
+
+        // A host-mc node runs (and answers its agent) before it is linked to any Pano, if ever.
+        if (hostMc == null || config.isPaired()) {
+            connection.start()
+        }
 
         consoleTimer = vertx.setPeriodic(ConsoleBuffer.FLUSH_INTERVAL_MILLIS) { flushConsoles() }
         metricsTimer = vertx.setPeriodic(MetricsSchedule.TICK_MS) {
@@ -554,6 +581,8 @@ class NodeDaemon(
         }
 
         connection.stop()
+
+        hostMcRuntime?.stop()
 
         // Servers are left running unless the operator asked otherwise: a daemon that is exiting
         // is restarting, updating or being stopped by a service manager, and none of those is a
@@ -703,6 +732,8 @@ class NodeDaemon(
         pid: Long?,
         since: Long
     ) {
+        hostMcRuntime?.onState(server.uuid, state.name, exitCode)
+
         if (state == ServerProcessState.RUNNING && announceLinked.compareAndSet(server.uuid, null)) {
             val jar = AgentFiles.agentJar?.name ?: AgentLayout.JAR_NAME
 
@@ -767,13 +798,141 @@ class NodeDaemon(
         flush(server)
     }
 
+    /**
+     * An install Pano sent. A host-mc node with `PANO_NODE_SINGLE_SERVER` runs its one server and
+     * never a second one: any other server id is refused, like an agent refuses (A2).
+     */
+    private fun installFromPano(message: InstallServerMessage, reinstall: Boolean) {
+        val single = hostMc?.takeIf { it.singleServer }
+
+        if (single != null && message.serverUuid != HostMcConfig.SERVER_ID) {
+            message.taskId?.let { taskId ->
+                reporter.failed(
+                    taskId,
+                    message.serverUuid,
+                    if (reinstall) "REINSTALL" else "INSTALL",
+                    "${HostMcRuntime.SINGLE_SERVER}: This Pano Host server runs one Minecraft server and cannot install another.",
+                    JsonObject().put("errorCode", HostMcRuntime.SINGLE_SERVER)
+                )
+            }
+
+            return
+        }
+
+        installService.install(message, reinstall)
+    }
+
+    /** The daemon as a host-mc controller sees it: the one server and what acts on it. */
+    private fun hostMcBackend(): HostMcBackend = object : HostMcBackend {
+        override val serverDirectory: File get() = registry.directoryFor(HostMcConfig.SERVER_ID)
+
+        private fun server() = registry.get(HostMcConfig.SERVER_ID)
+
+        override fun installed() = server() != null
+
+        override fun software() = server()?.spec?.software
+
+        override fun mcVersion() = server()?.spec?.version
+
+        override fun state() = server()?.state?.name ?: "NOT_INSTALLED"
+
+        override fun power(action: String) {
+            onPower(PowerMessage(serverUuid = HostMcConfig.SERVER_ID, action = action, issuedBy = HostMcRuntime.ISSUER))
+        }
+
+        override fun sendCommand(command: String): Boolean =
+            server()?.sendCommand(command, HostMcRuntime.ISSUER) == true
+
+        override fun players(): JsonObject? = lastPing[HostMcConfig.SERVER_ID]?.let { status ->
+            JsonObject()
+                .put("online", status.online)
+                .put("max", status.max)
+                .put("sample", JsonArray(status.sample.map { it.name }))
+        }
+
+        override fun consoleHistory(limit: Int?, skip: Int?, query: String?): JsonObject =
+            onConsoleHistory(ConsoleHistoryMessage(serverUuid = HostMcConfig.SERVER_ID, limit = limit, skip = skip, query = query))
+
+        override fun consoleSearch(params: JsonObject): JsonObject =
+            onConsoleSearch(
+                gson.fromJson(params.copy().put("serverUuid", HostMcConfig.SERVER_ID).encode(), ConsoleSearchMessage::class.java)
+            )
+
+        override fun pair(panoUrl: String, token: String): JsonObject = pairWithHostToken(panoUrl, token)
+
+        override fun unpair(): JsonObject {
+            connection.stop()
+
+            config.token = ""
+            config.encryptionKey = ""
+
+            NodeConfigStore.save(dataDir, config)
+
+            logger.notice("Unlinked from Pano.")
+
+            return JsonObject().put("paired", false)
+        }
+
+        override fun paired() = config.isPaired()
+    }
+
+    /**
+     * `NODE_PAIR`: links this host-mc node to a Pano with the token the control plane handed both
+     * sides. The Pano is dialled at `POST <panoUrl>/api/node/connect {hostToken, …}` and answers like
+     * any pairing (`{token, encryptionKey}`); from then on the node keeps its usual connection.
+     */
+    @Synchronized
+    private fun pairWithHostToken(panoUrl: String, token: String): JsonObject {
+        connection.stop()
+
+        config.platformUrl = PlatformEndpoint.parse(panoUrl).baseUrl
+        config.token = ""
+
+        try {
+            PlatformConnection(vertx, logger, config).pair(
+                pairingCode = null,
+                bootstrapToken = null,
+                hostToken = token,
+                name = config.name,
+                dataPath = dataDir.absolutePath,
+                runtime = HostMcConfig.RUNTIME
+            )
+        } catch (exception: Exception) {
+            throw ControlException(
+                502,
+                "PAIRING_FAILED",
+                exception.message?.substringAfterLast("Exception: ") ?: exception.toString()
+            )
+        }
+
+        NodeConfigStore.save(dataDir, config)
+
+        connection.start()
+
+        return JsonObject().put("paired", true).put("panoUrl", config.platformUrl)
+    }
+
+    /** The node services a host-mc runtime builds its task ops and methods on. */
+    private fun hostMcServices() = HostMcRuntime.Services(
+        runInstall = { message, reinstall -> installService.install(message, reinstall) },
+        installPlugin = { message -> pluginInstallService.install(message) },
+        loaderInstaller = loaderInstaller,
+        syncSchedules = { message -> scheduleRunner.sync(message) },
+        serverName = { config.name },
+        registerServer = { directory, spec ->
+            registry.writeSpec(directory, spec)
+            registry.get(HostMcConfig.SERVER_ID)?.let { registry.unregister(HostMcConfig.SERVER_ID) }
+            registry.register(HostMcConfig.SERVER_ID, directory, spec)
+        }
+    )
+
     private fun registerHandlers() {
         connection.on(NodeProtocol.Inbound.INSTALL_SERVER) { text ->
-            installService.install(gson.fromJson(text, InstallServerMessage::class.java), reinstall = false)
+            installFromPano(gson.fromJson(text, InstallServerMessage::class.java), reinstall = false)
         }
 
         connection.on(NodeProtocol.Inbound.REINSTALL_SERVER) { text ->
-            installService.install(gson.fromJson(text, InstallServerMessage::class.java), reinstall = true)
+            installFromPano(gson.fromJson(text, InstallServerMessage::class.java), reinstall = true)
         }
 
         connection.on(NodeProtocol.Inbound.IMPORT_SERVER) { text ->

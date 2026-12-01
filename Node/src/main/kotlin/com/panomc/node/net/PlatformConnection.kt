@@ -170,7 +170,12 @@ class PlatformConnection(
          * whether Pano treats this daemon as an agent is decided by the code it pairs with, never by
          * what the daemon says about itself.
          */
-        agentServer: String? = null
+        agentServer: String? = null,
+        /**
+         * The token a Pano Host control plane handed this host-mc node and the Pano alike
+         * (`NODE_PAIR`), sent as `hostToken` instead of a code or a bootstrap token.
+         */
+        hostToken: String? = null
     ) {
         if (config.publicKey.isBlank() || config.privateKey.isBlank()) {
             val (publicKey, privateKey) = NodeKeys.generate()
@@ -194,7 +199,9 @@ class PlatformConnection(
             body.put("agent", true).put("agentServer", agentServer)
         }
 
-        if (!bootstrapToken.isNullOrBlank()) {
+        if (!hostToken.isNullOrBlank()) {
+            body.put("hostToken", hostToken)
+        } else if (!bootstrapToken.isNullOrBlank()) {
             body.put("bootstrapToken", bootstrapToken)
         } else {
             body.put("pairingCode", pairingCode)

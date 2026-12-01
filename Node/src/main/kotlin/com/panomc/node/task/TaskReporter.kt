@@ -71,7 +71,12 @@ class TaskReporter(
      * Here for the same reason the finished-once guard below is: every task kind already reports
      * its end through this one method, so a hook here is one no future task can forget.
      */
-    private val onServerTaskFinished: (String) -> Unit = {}
+    private val onServerTaskFinished: (String) -> Unit = {},
+    /**
+     * Sees every frame as it is sent, whether or not a Pano is connected: a host-mc node's control
+     * socket serves task progress to the Portal agent from here.
+     */
+    private val tap: ((JsonObject) -> Unit)? = null
 ) : TaskSink {
     private val finished = ConcurrentHashMap.newKeySet<String>()
 
@@ -272,6 +277,8 @@ class TaskReporter(
             .put("error", error)
 
         extra?.forEach { entry -> payload.put(entry.key, entry.value) }
+
+        tap?.let { observer -> runCatching { observer(payload) } }
 
         connection.send(NodeProtocol.Outbound.TASK_PROGRESS, payload)
     }

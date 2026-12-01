@@ -55,7 +55,14 @@ data class RuntimeChoice(
  * were found in used to decide it, which is to say nothing did: `JAVA_HOME` beat a fresher JDK in
  * `/usr/lib/jvm` for one caller and lost to it for another.
  */
-class JavaRuntimeLocator(private val dataDir: File) {
+class JavaRuntimeLocator(
+    private val dataDir: File,
+    /**
+     * More directories whose children are runtimes, searched like `<data>/java`: a host-mc node's
+     * read-only shared JREs (`PANO_NODE_JAVA_DIR=/opt/java`, `/opt/java/<major>`).
+     */
+    private val extraRoots: List<File> = emptyList()
+) {
     fun discover(): List<JavaRuntime> {
         val homes = LinkedHashSet<File>()
 
@@ -65,6 +72,7 @@ class JavaRuntimeLocator(private val dataDir: File) {
         homes.addAll(fromPath())
         homes.addAll(HostPlatform.systemJavaRoots().flatMap { children(it) })
         homes.addAll(children(javaRoot).filterNot { it.name.startsWith(".") || isHiddenBundle(it) })
+        extraRoots.forEach { root -> homes.addAll(children(root).filterNot { it.name.startsWith(".") }) }
 
         val found = LinkedHashMap<String, JavaRuntime>()
 

@@ -31,6 +31,14 @@ object JvmHeap {
     const val OVERHEAD_SHARE = 0.15
     const val MAX_OVERHEAD_MB = 2048
 
+    /**
+     * A heap fixed from outside (`PANO_NODE_HEAP_MB` on a host-mc node): the control plane already
+     * took the container's overhead off, so `-Xms` = `-Xmx` = this and nothing is derived. Null on
+     * every ordinary node.
+     */
+    @Volatile
+    var fixedHeapMb: Int? = null
+
     /** The `-Xmx` in megabytes for a server whose memory setting is [memoryMb]. */
     fun heapMb(memoryMb: Int): Int {
         if (memoryMb <= 0) {

@@ -21,6 +21,11 @@ RUN apt-get update \
     && apt-get install -y --no-install-recommends tini libcurl4 ca-certificates \
     && rm -rf /var/lib/apt/lists/*
 
+# The base image's JRE is in /opt/java/openjdk, which the shared JRE mount (/opt/java) hides: move it out.
+RUN mv /opt/java/openjdk /opt/pano-node-jre
+ENV JAVA_HOME=/opt/pano-node-jre \
+    PATH=/opt/pano-node-jre/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+
 ENV PANO_NODE_DATA=/data \
     PANO_NODE_RUNTIME=host-mc \
     PANO_NODE_SINGLE_SERVER=true \

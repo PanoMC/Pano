@@ -108,6 +108,18 @@ class HostMcGameTest {
     }
 
     @Test
+    fun `geyser listens on RakNet and leaves STUN off behind the Portal`() {
+        val fresh = GeyserSetup.DEFAULT_CONFIG
+        val generated = "bedrock:\n  port: 19132\n  webrtc-port: 0\n  transport: nethernet\n  signaling:\n    mode: builtin\n    stun-discovery: true\n"
+        val patched = GeyserSetup.withRakNet(generated)
+
+        assertTrue("  transport: both" in fresh && "    stun-discovery: false" in fresh)
+        assertTrue("  transport: both" in patched && "  webrtc-port: 19133" in patched && "    stun-discovery: false" in patched)
+        assertTrue("    mode: builtin" in patched)
+        assertEquals(patched, GeyserSetup.withRakNet(patched))
+    }
+
+    @Test
     fun `geyser on fabric is a mod`() {
         val setup = GeyserSetup(FakeBackend(serverDir)) { _, file -> file.parentFile.mkdirs(); file.writeText("jar") }
 

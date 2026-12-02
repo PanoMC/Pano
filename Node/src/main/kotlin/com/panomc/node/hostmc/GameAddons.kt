@@ -76,22 +76,33 @@ class GeyserSetup(
             "https://download.geysermc.org/v2/projects/$project/versions/latest/builds/latest/downloads/$platform"
 
         /**
-         * Only UDP 19132 is published (no TCP for NetherNet signaling), so RakNet must listen there: newer Geyser
-         * defaults to `transport: nethernet`, which opens no RakNet socket. `both` keeps RakNet on `port`; NetherNet gets
-         * its own (unpublished) `webrtc-port`.
+         * Only UDP 19132 is published, so Bedrock players come in over RakNet there. Newer Geyser defaults to
+         * `transport: nethernet`, which opens no RakNet socket, and has no RakNet-only transport: `both` keeps RakNet on
+         * `port`; NetherNet gets its own `webrtc-port`, which is not published (nor is the TCP signaling it needs), so it
+         * stays unused. Its STUN discovery is switched off: Portals do not let workloads out on STUN's UDP ports, and it
+         * would only log warnings for a transport nobody can reach.
          */
         const val DEFAULT_CONFIG = "# Written by Pano Host; Geyser adds its other settings on the first start.\n" +
             "bedrock:\n  port: 19132\n  clone-remote-port: false\n  transport: both\n  webrtc-port: 19133\n" +
+            "  signaling:\n    stun-discovery: false\n" +
             "remote:\n  auth-type: floodgate\n"
 
         private val NETHERNET_ONLY = Regex("(?m)^  transport: nethernet[ \\t]*$")
         private val WEBRTC_PORT_UNSET = Regex("(?m)^  webrtc-port: 0[ \\t]*$")
+        private val STUN_ON = Regex("(?m)^    stun-discovery: true[ \\t]*$")
 
-        /** A config on NetherNet only (Geyser's default) gets [DEFAULT_CONFIG]'s `both`; anything else stays as it is. */
+        /**
+         * An existing config gets what [DEFAULT_CONFIG] sets: NetherNet only (Geyser's default) becomes `both`, STUN
+         * discovery goes off. Anything else stays as it is.
+         */
         fun withRakNet(text: String): String {
-            if (!NETHERNET_ONLY.containsMatchIn(text)) return text
+            var out = text
 
-            return text.replace(NETHERNET_ONLY, "  transport: both").replace(WEBRTC_PORT_UNSET, "  webrtc-port: 19133")
+            if (NETHERNET_ONLY.containsMatchIn(out)) {
+                out = out.replace(NETHERNET_ONLY, "  transport: both").replace(WEBRTC_PORT_UNSET, "  webrtc-port: 19133")
+            }
+
+            return out.replace(STUN_ON, "    stun-discovery: false")
         }
     }
 }

@@ -48,6 +48,7 @@ class NodeHelloEvent(
     private val serverStopReasonStore: ServerStopReasonStore,
     private val nodeDaemonUpdateService: NodeDaemonUpdateService,
     private val agentServerLinkService: AgentServerLinkService,
+    private val panoHostServerLinkService: com.panomc.platform.hosted.PanoHostServerLinkService,
     private val nodeUpdateProgressService: NodeUpdateProgressService,
     private val serverTaskService: ServerTaskService,
     private val logger: Logger
@@ -128,6 +129,13 @@ class NodeHelloEvent(
             agentServerLinkService.onHello(node, request)
         } catch (e: Exception) {
             logger.warn("Could not link the server of Pano Agent ${node.id}: ${e.message}")
+        }
+
+        // A Pano Host node's one Minecraft server gets its row here (it is installed from panomc.com, never here).
+        try {
+            panoHostServerLinkService.onHello(node, request)
+        } catch (e: Exception) {
+            logger.warn("Could not list the server of Pano Host node ${node.id}: ${e.message}")
         }
 
         // The node's schedules are replaced wholesale on every connect. It may have been offline

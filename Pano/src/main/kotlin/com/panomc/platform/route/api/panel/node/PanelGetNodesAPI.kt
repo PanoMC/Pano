@@ -87,6 +87,8 @@ class PanelGetNodesAPI(
                 .put("latestVersion", NodeInstallScriptProvider.releaseVersion())
                 .put(
                     "updateAvailable",
+                    // A Pano Host node runs the pano-node its container image ships: never updated from here.
+                    node.managedBy != com.panomc.platform.node.NodeManagedBy.PANO_HOST &&
                     NodeUpdateAvailability.isAvailable(
                         nodeVersion = node.version,
                         platformVersion = Main.VERSION,

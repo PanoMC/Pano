@@ -117,7 +117,9 @@ class GeyserSetup(
  *   loader and game version ([MODS], first match wins; none matches = `false`);
  * - Vanilla / Spigot / Bedrock: not possible; `proxyProtocol: false` tells the control plane to
  *   route without the header.
- * - Velocity / BungeeCord: off for now (their setting sits in another file; owner 2026-12-05, a later step).
+ * - Velocity: `haproxy-protocol = true` under `[advanced]` in `velocity.toml`; BungeeCord: `proxy_protocol: true` on its
+ *   listener in `config.yml` (owner 2026-12-05). A missing file is written with the game port too, which the node's
+ *   ProxyPortConfig would otherwise put in before the first start.
  *
  * The answer lands in the install's DONE frame as `proxyProtocol`, so the router is configured
  * from what the server can really read, not from what was hoped.
@@ -142,6 +144,20 @@ class ProxyProtocolSetup(
             }
 
             "FABRIC", "FORGE", "NEOFORGE" -> installMod(directory, request.software.lowercase(), request.mcVersion)
+
+            "VELOCITY" -> {
+                val file = File(directory, VELOCITY_FILE)
+
+                file.writeText(velocityWithProxyProtocol(if (file.isFile) file.readText() else null))
+                true
+            }
+
+            "BUNGEECORD" -> {
+                val file = File(directory, BUNGEE_FILE)
+
+                file.writeText(bungeeWithProxyProtocol(if (file.isFile) file.readText() else null))
+                true
+            }
 
             else -> false
         }
@@ -205,6 +221,70 @@ class ProxyProtocolSetup(
 
     companion object {
         const val PAPER_GLOBAL = "config/paper-global.yml"
+        const val VELOCITY_FILE = "velocity.toml"
+        const val BUNGEE_FILE = "config.yml"
+
+        /**
+         * `velocity.toml` with `haproxy-protocol = true` under `[advanced]`, every other line kept. Velocity fills in what a
+         * file leaves out, so a new one is just the bind on the game port and that switch.
+         */
+        fun velocityWithProxyProtocol(text: String?): String {
+            if (text == null) {
+                return "bind = \"0.0.0.0:${HostInstall.GAME_PORT}\"\n\n[advanced]\nhaproxy-protocol = true\n"
+            }
+
+            val lines = text.lines().toMutableList()
+            val existing = lines.indexOfFirst { it.trim().startsWith("haproxy-protocol") }
+
+            if (existing >= 0) {
+                lines[existing] = lines[existing].substringBefore("haproxy-protocol") + "haproxy-protocol = true"
+
+                return lines.joinToString("\n")
+            }
+
+            val section = lines.indexOfFirst { it.trim() == "[advanced]" }
+
+            if (section >= 0) {
+                lines.add(section + 1, "haproxy-protocol = true")
+
+                return lines.joinToString("\n")
+            }
+
+            return text.trimEnd() + "\n\n[advanced]\nhaproxy-protocol = true\n"
+        }
+
+        /**
+         * BungeeCord's `config.yml` with `proxy_protocol: true` on its first listener, every other line kept. A new file is
+         * that one listener on the game port; BungeeCord completes it.
+         */
+        fun bungeeWithProxyProtocol(text: String?): String {
+            if (text == null) {
+                return "listeners:\n- host: 0.0.0.0:${HostInstall.GAME_PORT}\n  query_port: ${HostInstall.GAME_PORT}\n  proxy_protocol: true\n"
+            }
+
+            val lines = text.lines().toMutableList()
+            val existing = lines.indexOfFirst { it.trimStart().removePrefix("-").trim().startsWith("proxy_protocol:") }
+
+            if (existing >= 0) {
+                lines[existing] = lines[existing].substringBefore("proxy_protocol:") + "proxy_protocol: true"
+
+                return lines.joinToString("\n")
+            }
+
+            // The first listener's entry (`- host: …`, its other keys indented two spaces).
+            val listeners = lines.indexOfFirst { it.trimEnd() == "listeners:" }
+            val first = if (listeners >= 0) (listeners + 1 until lines.size).firstOrNull { lines[it].trimStart().startsWith("- ") } else null
+
+            if (first != null) {
+                val indent = lines[first].takeWhile { it == ' ' || it == '-' }.replace('-', ' ')
+
+                lines.add(first + 1, "${indent}proxy_protocol: true")
+
+                return lines.joinToString("\n")
+            }
+
+            return text.trimEnd() + "\nlisteners:\n- host: 0.0.0.0:${HostInstall.GAME_PORT}\n  proxy_protocol: true\n"
+        }
 
         /** Paper 1.18 and older: `settings.proxy-protocol` in `paper.yml` (moved to `proxies` in 1.19). */
         const val PAPER_LEGACY = "paper.yml"

@@ -41,6 +41,12 @@ class HostSoftwareResolver(
         return when (software.uppercase()) {
             VANILLA -> vanilla(mcVersion)
             PAPER -> paper(mcVersion, build)
+            // Paper's multi-threaded fork, from the same PaperMC API; its game version picks the Java (owner 2026-12-05).
+            FOLIA -> paperProject("folia", mcVersion, build).copy(javaMajor = MinecraftJavaVersions.minimumFor(mcVersion))
+            // The proxies (owner 2026-12-05): [mcVersion] is the proxy's own version (Velocity `3.4.0-SNAPSHOT`, BungeeCord
+            // a Jenkins build number or `latest`), not a game version, so the Java is fixed: both run on 21.
+            VELOCITY -> paperProject("velocity", mcVersion, build).copy(javaMajor = PROXY_JAVA)
+            BUNGEECORD -> bungeeCord(mcVersion)
             PURPUR -> purpur(mcVersion, build)
             FABRIC -> fabric(mcVersion, build)
             FORGE -> forge(mcVersion, build)
@@ -81,23 +87,46 @@ class HostSoftwareResolver(
         )
     }
 
-    private fun paper(version: String, build: String?): Resolution {
-        val builds = JsonArray(fetch("$PAPER_API_BASE/projects/paper/versions/$version/builds"))
+    private fun paper(version: String, build: String?): Resolution = paperProject("paper", version, build)
+
+    /** A PaperMC "fill" project (`paper`, `folia`, `velocity`): the given build, else the newest stable one. */
+    private fun paperProject(project: String, version: String, build: String?): Resolution {
+        val builds = JsonArray(fetch("$PAPER_API_BASE/projects/$project/versions/$version/builds"))
             .mapNotNull { it as? JsonObject }
 
         val chosen = if (build != null) {
-            builds.firstOrNull { it.getValue("id")?.toString() == build.removePrefix("paper#") }
-                ?: throw notFound("Paper build $build for $version")
+            builds.firstOrNull { it.getValue("id")?.toString() == build.removePrefix("$project#") }
+                ?: throw notFound("$project build $build for $version")
         } else {
             builds.firstOrNull { it.getString("channel")?.uppercase() in STABLE_CHANNELS } ?: builds.firstOrNull()
-                ?: throw notFound("a Paper build for $version")
+                ?: throw notFound("a $project build for $version")
         }
 
         val download = chosen.getJsonObject("downloads")?.getJsonObject("server:default")
-            ?: throw notFound("a Paper download for $version")
+            ?: throw notFound("a $project download for $version")
         val url = download.getString("url").also { requireHost(it, PAPER_DOWNLOAD_HOSTS) }
 
-        return Resolution("paper", version, chosen.getValue("id")?.toString(), downloadUrl = url)
+        return Resolution(project, version, chosen.getValue("id")?.toString(), downloadUrl = url)
+    }
+
+    /**
+     * BungeeCord from md-5's Jenkins (the same place Pano's catalog uses): `latest` = the last successful build, else a
+     * build number. Its "version" is the build.
+     */
+    private fun bungeeCord(version: String): Resolution {
+        val reference = if (version.equals(BUNGEECORD_LATEST, ignoreCase = true)) BUNGEECORD_LAST_SUCCESSFUL else version
+
+        if (reference != BUNGEECORD_LAST_SUCCESSFUL && version.toIntOrNull() == null) {
+            throw notFound("BungeeCord build $version")
+        }
+
+        return Resolution(
+            "bungeecord",
+            version,
+            reference.takeIf { it != BUNGEECORD_LAST_SUCCESSFUL },
+            downloadUrl = "$BUNGEECORD_CI_BASE/$reference/artifact/$BUNGEECORD_ARTIFACT_PATH",
+            javaMajor = PROXY_JAVA
+        )
     }
 
     private fun purpur(version: String, build: String?): Resolution {
@@ -206,6 +235,20 @@ class HostSoftwareResolver(
         const val FABRIC = "FABRIC"
         const val BEDROCK = "BEDROCK"
         const val MODPACK = "MODPACK"
+        const val FOLIA = "FOLIA"
+        const val VELOCITY = "VELOCITY"
+        const val BUNGEECORD = "BUNGEECORD"
+
+        /** The proxies: no world, no game version; the PROXY-protocol / Geyser steps skip them. */
+        val PROXIES = setOf(VELOCITY, BUNGEECORD)
+
+        /** The Java the proxies run on (Velocity 3.4+ needs 21; BungeeCord runs on anything from 8). */
+        const val PROXY_JAVA = 21
+
+        const val BUNGEECORD_CI_BASE = "https://ci.md-5.net/job/BungeeCord"
+        const val BUNGEECORD_ARTIFACT_PATH = "bootstrap/target/BungeeCord.jar"
+        const val BUNGEECORD_LATEST = "latest"
+        const val BUNGEECORD_LAST_SUCCESSFUL = "lastSuccessfulBuild"
 
         const val MOJANG_VERSION_MANIFEST = "https://piston-meta.mojang.com/mc/game/version_manifest_v2.json"
         val MOJANG_HOSTS = setOf("piston-meta.mojang.com", "piston-data.mojang.com", "launcher.mojang.com", "launchermeta.mojang.com")

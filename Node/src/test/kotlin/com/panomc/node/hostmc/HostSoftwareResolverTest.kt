@@ -48,6 +48,42 @@ class HostSoftwareResolverTest {
     }
 
     @Test
+    fun `folia and velocity come from their PaperMC projects, velocity and bungeecord on Java 21`() {
+        val folia = resolver(
+            "https://fill.papermc.io/v3/projects/folia/versions/1.21.4/builds" to
+                """[{"id":5,"channel":"STABLE","downloads":{"server:default":{"url":"https://fill-data.papermc.io/f5.jar"}}}]"""
+        ).resolve("FOLIA", "1.21.4")
+
+        assertEquals("folia", folia.software)
+        assertEquals("https://fill-data.papermc.io/f5.jar", folia.downloadUrl)
+        assertEquals(21, folia.javaMajor)
+
+        val velocity = resolver(
+            "https://fill.papermc.io/v3/projects/velocity/versions/3.4.0-SNAPSHOT/builds" to
+                """[{"id":520,"channel":"STABLE","downloads":{"server:default":{"url":"https://fill-data.papermc.io/v520.jar"}}}]"""
+        ).resolve("VELOCITY", "3.4.0-SNAPSHOT")
+
+        assertEquals("velocity", velocity.software)
+        assertEquals("520", velocity.build)
+        assertEquals(21, velocity.javaMajor)
+
+        val bungee = resolver().resolve("BUNGEECORD", "latest")
+
+        assertEquals("bungeecord", bungee.software)
+        assertEquals(
+            "https://ci.md-5.net/job/BungeeCord/lastSuccessfulBuild/artifact/bootstrap/target/BungeeCord.jar",
+            bungee.downloadUrl
+        )
+        assertNull(bungee.build)
+        assertEquals(21, bungee.javaMajor)
+        assertEquals(
+            "https://ci.md-5.net/job/BungeeCord/1912/artifact/bootstrap/target/BungeeCord.jar",
+            resolver().resolve("BUNGEECORD", "1912").downloadUrl
+        )
+        assertThrows(ControlException::class.java) { resolver().resolve("BUNGEECORD", "nightly") }
+    }
+
+    @Test
     fun `fabric builds the server launcher URL from the newest stable loader and installer`() {
         val result = resolver(
             "https://meta.fabricmc.net/v2/versions/loader/1.21.4" to

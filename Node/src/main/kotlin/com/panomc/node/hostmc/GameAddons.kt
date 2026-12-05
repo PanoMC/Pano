@@ -111,12 +111,13 @@ class GeyserSetup(
  * Real player addresses behind the hostname router: the router sends PROXY protocol v2 only where
  * the server reads it, and this switches the reading on per software.
  *
- * - Paper / Purpur: `proxies.proxy-protocol: true` in `config/paper-global.yml` (1.19+), or
+ * - Paper / Purpur / Folia: `proxies.proxy-protocol: true` in `config/paper-global.yml` (1.19+), or
  *   `settings.proxy-protocol: true` in `paper.yml` (1.18 and older);
  * - Fabric / Forge / NeoForge: a proxy-protocol mod in `mods/`, resolved from Modrinth for the
  *   loader and game version ([MODS], first match wins; none matches = `false`);
  * - Vanilla / Spigot / Bedrock: not possible; `proxyProtocol: false` tells the control plane to
  *   route without the header.
+ * - Velocity / BungeeCord: off for now (their setting sits in another file; owner 2026-12-05, a later step).
  *
  * The answer lands in the install's DONE frame as `proxyProtocol`, so the router is configured
  * from what the server can really read, not from what was hoped.
@@ -130,7 +131,7 @@ class ProxyProtocolSetup(
         val directory = backend.serverDirectory
 
         val enabled = when (request.software) {
-            "PAPER", "PURPUR" -> {
+            "PAPER", "PURPUR", "FOLIA" -> {
                 if (legacyPaper(request.mcVersion)) {
                     enablePaper(File(directory, PAPER_LEGACY), "settings")
                 } else {

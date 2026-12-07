@@ -68,8 +68,9 @@ class HostMcRuntime(
             HostSoftwareResolver.BEDROCK,
             BedrockInstaller(backend, reporter, services.registerServer, services.serverName)
         )
-        install.addStep(geyser)
+        // PROXY protocol first: Geyser sends the header only to a server that reads it.
         install.addStep(ProxyProtocolSetup(backend))
+        install.addStep(geyser)
 
         controller.registerOp("install") { taskId, params -> install.run(taskId, params) }
 

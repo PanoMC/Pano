@@ -128,6 +128,22 @@ class HostMcGameTest {
     }
 
     @Test
+    fun `geyser sends a PROXY header only to a server that reads one`() {
+        val generated = "advanced:\n  java:\n    use-haproxy-protocol: false\n"
+
+        assertTrue("    use-haproxy-protocol: true" in GeyserSetup.portalConfig(generated, null, proxy = true))
+        assertEquals(generated, GeyserSetup.portalConfig(generated, null, proxy = false))
+        assertEquals(generated, GeyserSetup.portalConfig(generated, null))
+
+        val paper = GeyserSetup.PLATFORMS.getValue("PAPER")
+
+        assertFalse(GeyserSetup.serverReadsProxy(serverDir, paper))
+        ProxyProtocolSetup.enablePaper(File(serverDir, ProxyProtocolSetup.PAPER_GLOBAL))
+        assertTrue(GeyserSetup.serverReadsProxy(serverDir, paper))
+        assertFalse(GeyserSetup.serverReadsProxy(serverDir, GeyserSetup.PLATFORMS.getValue("FABRIC")))
+    }
+
+    @Test
     fun `node start puts a new Portal address into an existing Geyser config`() {
         GeyserSetup(FakeBackend(serverDir), advertise = "203.0.113.7:19201") { _, file -> file.parentFile.mkdirs(); file.writeText("jar") }
             .afterInstall("t", request("PAPER", geyser = true), JsonObject())

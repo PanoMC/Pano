@@ -57,11 +57,13 @@ class GeyserSetup(
         val configDirectory = File(directory, if (platform.mods) "config/Geyser-${platform.label}" else "plugins/Geyser-${platform.label}")
         val config = File(configDirectory, "config.yml")
 
+        val proxy = serverReadsProxy(directory, platform)
+
         if (!config.exists()) {
             configDirectory.mkdirs()
-            config.writeText(portalConfig(DEFAULT_CONFIG, advertise))
+            config.writeText(portalConfig(DEFAULT_CONFIG, advertise, proxy))
         } else {
-            config.writeText(portalConfig(config.readText(), advertise))
+            config.writeText(portalConfig(config.readText(), advertise, proxy))
         }
 
         result.put("geyser", true)
@@ -74,7 +76,7 @@ class GeyserSetup(
 
             if (config.isFile) {
                 val text = config.readText()
-                val updated = portalConfig(text, advertise)
+                val updated = portalConfig(text, advertise, serverReadsProxy(backend.serverDirectory, platform))
 
                 if (updated != text) config.writeText(updated)
             }
@@ -97,6 +99,20 @@ class GeyserSetup(
         fun downloadUrl(project: String, platform: String) =
             "https://download.geysermc.org/v2/projects/$project/versions/latest/builds/latest/downloads/$platform"
 
+        /**
+         * Whether the server expects a PROXY header on every connection ([ProxyProtocolSetup] ran before this step): Geyser
+         * must then send one too, or the server drops its players ("End of stream", seen 2026-12-07 with a 26.65 client).
+         */
+        fun serverReadsProxy(directory: File, platform: Platform): Boolean =
+            if (platform.mods) {
+                File(directory, "mods").listFiles().orEmpty().any { it.name.startsWith(ProxyProtocolSetup.MOD_FILE_PREFIX) }
+            } else {
+                listOf(ProxyProtocolSetup.PAPER_GLOBAL, ProxyProtocolSetup.PAPER_LEGACY)
+                    .any { File(directory, it).takeIf(File::isFile)?.readText()?.let(PROXY_ON::containsMatchIn) == true }
+            }
+
+        private val PROXY_ON = Regex("""(?m)^\s+proxy-protocol:\s*true\b""")
+
         /** `<ip>:<port>` players reach the media (`webrtc-port`) on; set by the Portal agent. */
         const val ADVERTISE_ENV = "PANO_NODE_BEDROCK_ADVERTISE"
         const val MEDIA_PORT = 19133
@@ -117,6 +133,7 @@ class GeyserSetup(
         private val TRANSPORT = Regex("""(?m)^  transport: \w+[ \t]*$""")
         private val WEBRTC_PORT = Regex("""(?m)^  webrtc-port: \d+[ \t]*$""")
         private val STUN = Regex("""(?m)^    stun-discovery: \w+[ \t]*$""")
+        private val HAPROXY_TO_JAVA = Regex("""(?m)^    use-haproxy-protocol: \w+[ \t]*$""")
         private val PREFER_PROXY = Regex("""(?m)^    prefer-signaling-proxy-address: \w+[ \t]*$""")
 
         /** A 4-space key with its value: inline (`[]`, a scalar) or a list of 6-space `- …` lines below it. */
@@ -128,16 +145,19 @@ class GeyserSetup(
         /**
          * The Portal settings in a Geyser config, everything else as it is: `transport: both`, media on [MEDIA_PORT],
          * signaling without STUN, [advertise] as the only advertised address (null = left as it is), the router
-         * trusted and its player address preferred. Keys an old config lacks are left out (Geyser writes them on its next
-         * start, the next node start fills them). Idempotent.
+         * trusted and its player address preferred, and a PROXY header to the Java server when it reads one ([proxy]; null =
+         * left as it is). Keys an old config lacks are left out (Geyser writes them on its next start, the next node start
+         * fills them). Idempotent.
          */
-        fun portalConfig(text: String, advertise: String?): String {
+        fun portalConfig(text: String, advertise: String?, proxy: Boolean? = null): String {
             var out = text
                 .replace(TRANSPORT, "  transport: both")
                 .replace(WEBRTC_PORT, "  webrtc-port: $MEDIA_PORT")
                 .replace(STUN, "    stun-discovery: false")
                 .replace(PREFER_PROXY, "    prefer-signaling-proxy-address: true")
                 .replace(listKey("signaling-trusted-proxies")) { yamlList("signaling-trusted-proxies", TRUSTED_PROXIES) }
+
+            if (proxy != null) out = out.replace(HAPROXY_TO_JAVA, "    use-haproxy-protocol: $proxy")
 
             if (advertise != null && ADDRESS.matches(advertise)) {
                 out = out.replace(listKey("advertise-addresses")) { yamlList("advertise-addresses", listOf(advertise)) }
@@ -384,7 +404,7 @@ class ProxyProtocolSetup(
             "neoforge" to listOf(HAPROXY_COMPAT, PROPER_PROXY_PROTOCOL)
         )
 
-        private const val MOD_FILE_PREFIX = "pano-proxy-protocol-"
+        const val MOD_FILE_PREFIX = "pano-proxy-protocol-"
 
         /**
          * Sets `proxies.proxy-protocol: true` in a Paper global config, keeping every other line.

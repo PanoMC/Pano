@@ -108,15 +108,33 @@ class HostMcGameTest {
     }
 
     @Test
-    fun `geyser listens on RakNet and leaves STUN off behind the Portal`() {
-        val fresh = GeyserSetup.DEFAULT_CONFIG
-        val generated = "bedrock:\n  port: 19132\n  webrtc-port: 0\n  transport: nethernet\n  signaling:\n    mode: builtin\n    stun-discovery: true\n"
-        val patched = GeyserSetup.withRakNet(generated)
+    fun `geyser takes NetherNet on the Portal address and RakNet, STUN off`() {
+        val fresh = GeyserSetup.portalConfig(GeyserSetup.DEFAULT_CONFIG, "203.0.113.7:19201")
+        val generated = "bedrock:\n  port: 19132\n  webrtc-port: 0\n  transport: nethernet\n  signaling:\n    mode: builtin\n" +
+            "    advertise-addresses:\n      - \"1.2.3.4:1\"\n      - \"5.6.7.8:2\"\n    stun-discovery: true\n" +
+            "advanced:\n  bedrock:\n    signaling-trusted-proxies: []\n    prefer-signaling-proxy-address: false\n    other: 1\n"
+        val patched = GeyserSetup.portalConfig(generated, "203.0.113.7:19201")
 
-        assertTrue("  transport: both" in fresh && "    stun-discovery: false" in fresh)
-        assertTrue("  transport: both" in patched && "  webrtc-port: 19133" in patched && "    stun-discovery: false" in patched)
-        assertTrue("    mode: builtin" in patched)
-        assertEquals(patched, GeyserSetup.withRakNet(patched))
+        listOf(fresh, patched).forEach { config ->
+            assertTrue("  transport: both" in config && "  webrtc-port: 19133" in config && "    stun-discovery: false" in config, config)
+            assertTrue("    advertise-addresses:\n      - \"203.0.113.7:19201\"\n    stun-discovery" in config, config)
+            assertTrue("    signaling-trusted-proxies:\n      - \"10.0.0.0/8\"" in config && "    prefer-signaling-proxy-address: true" in config, config)
+        }
+        assertTrue("    mode: builtin" in patched && "    other: 1" in patched && "1.2.3.4" !in patched)
+        assertEquals(patched, GeyserSetup.portalConfig(patched, "203.0.113.7:19201"))
+        // No address from the agent (an old Portal): the advertised one stays as it is.
+        assertTrue("1.2.3.4" in GeyserSetup.portalConfig(generated, null))
+        assertTrue("evil" !in GeyserSetup.portalConfig(generated, "evil\n  x: 1"))
+    }
+
+    @Test
+    fun `node start puts a new Portal address into an existing Geyser config`() {
+        GeyserSetup(FakeBackend(serverDir), advertise = "203.0.113.7:19201") { _, file -> file.parentFile.mkdirs(); file.writeText("jar") }
+            .afterInstall("t", request("PAPER", geyser = true), JsonObject())
+
+        GeyserSetup(FakeBackend(serverDir), advertise = "198.51.100.2:19300").refresh()
+
+        assertTrue("198.51.100.2:19300" in File(serverDir, "plugins/Geyser-Spigot/config.yml").readText())
     }
 
     @Test

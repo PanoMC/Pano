@@ -53,6 +53,8 @@ class HostMcRuntime(
 
     val content = HostContent(backend, install, reporter, config.stateDir, services.installPlugin, controller::terminal)
 
+    private val geyser = GeyserSetup(backend)
+
     private val socket = ControlSocketServer(config.controlSocket, controller, events, logger)
 
     private val timer = Executors.newSingleThreadScheduledExecutor { runnable ->
@@ -66,7 +68,7 @@ class HostMcRuntime(
             HostSoftwareResolver.BEDROCK,
             BedrockInstaller(backend, reporter, services.registerServer, services.serverName)
         )
-        install.addStep(GeyserSetup(backend))
+        install.addStep(geyser)
         install.addStep(ProxyProtocolSetup(backend))
 
         controller.registerOp("install") { taskId, params -> install.run(taskId, params) }
@@ -76,6 +78,10 @@ class HostMcRuntime(
     }
 
     fun start() {
+        // A move or a new dedicated IP changes the Bedrock address: Geyser gets it before the server starts.
+        runCatching { geyser.refresh() }
+            .onFailure { logger.warn("Could not update the Geyser config: ${it.message}") }
+
         runCatching { settings.restoreSchedules() }
             .onFailure { logger.warn("Could not restore the schedules: ${it.message}") }
 

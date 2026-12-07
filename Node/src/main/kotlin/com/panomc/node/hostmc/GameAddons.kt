@@ -11,11 +11,19 @@ import java.net.URLEncoder
  *
  * Plugins on Paper / Spigot / Purpur, mods on Fabric / NeoForge, from GeyserMC's own download API.
  * Switched off, both jars are removed again (their config folders stay, for the next time). A
- * first config is written only where none exists: Bedrock on 19132 inside the container (the agent
- * maps the allocated UDP port onto it) and Floodgate as the auth type.
+ * first config is written only where none exists (Floodgate as the auth type); the Portal settings ([portalConfig]) go
+ * into it on every install and every node start ([refresh]), so a new address (a move, a dedicated IP) is in place before
+ * the server starts.
+ *
+ * How Bedrock players come in (owner 2026-12-07, tested with a 26.65 client): over NetherNet, which needs TCP signaling
+ * on the address they type and a UDP media port. The Portal's Bedrock router takes `<name>:19132/tcp` and passes the
+ * signaling by its `Host` to this container's 19132 (Geyser's built-in signaling, the router as a trusted proxy); the
+ * media port is `webrtc-port` 19133, published by the agent on the port named in `PANO_NODE_BEDROCK_ADVERTISE`
+ * (`<ip>:<port>`), which Geyser hands to the players. RakNet stays on 19132/udp (`transport: both`) for older clients.
  */
 class GeyserSetup(
     private val backend: HostMcBackend,
+    private val advertise: String? = System.getenv(ADVERTISE_ENV),
     private val download: (String, File) -> Unit = { url, file -> Downloader.download(url, file) { } }
 ) : HostInstall.Step {
     override fun afterInstall(taskId: String, request: HostInstall.Request, result: JsonObject) {
@@ -51,12 +59,26 @@ class GeyserSetup(
 
         if (!config.exists()) {
             configDirectory.mkdirs()
-            config.writeText(DEFAULT_CONFIG)
+            config.writeText(portalConfig(DEFAULT_CONFIG, advertise))
         } else {
-            config.writeText(withRakNet(config.readText()))
+            config.writeText(portalConfig(config.readText(), advertise))
         }
 
         result.put("geyser", true)
+    }
+
+    /** Node start: the Portal settings go into every Geyser config there is (none = Geyser is off). */
+    fun refresh() {
+        PLATFORMS.values.distinct().forEach { platform ->
+            val config = File(backend.serverDirectory, "${if (platform.mods) "config" else "plugins"}/Geyser-${platform.label}/config.yml")
+
+            if (config.isFile) {
+                val text = config.readText()
+                val updated = portalConfig(text, advertise)
+
+                if (updated != text) config.writeText(updated)
+            }
+        }
     }
 
     data class Platform(val id: String, val label: String, val mods: Boolean)
@@ -75,35 +97,56 @@ class GeyserSetup(
         fun downloadUrl(project: String, platform: String) =
             "https://download.geysermc.org/v2/projects/$project/versions/latest/builds/latest/downloads/$platform"
 
-        /**
-         * Only UDP 19132 is published, so Bedrock players come in over RakNet there. Newer Geyser defaults to
-         * `transport: nethernet`, which opens no RakNet socket, and has no RakNet-only transport: `both` keeps RakNet on
-         * `port`; NetherNet gets its own `webrtc-port`, which is not published (nor is the TCP signaling it needs), so it
-         * stays unused. Its STUN discovery is switched off: Portals do not let workloads out on STUN's UDP ports, and it
-         * would only log warnings for a transport nobody can reach.
-         */
-        const val DEFAULT_CONFIG = "# Written by Pano Host; Geyser adds its other settings on the first start.\n" +
-            "bedrock:\n  port: 19132\n  clone-remote-port: false\n  transport: both\n  webrtc-port: 19133\n" +
-            "  signaling:\n    stun-discovery: false\n" +
-            "remote:\n  auth-type: floodgate\n"
+        /** `<ip>:<port>` players reach the media (`webrtc-port`) on; set by the Portal agent. */
+        const val ADVERTISE_ENV = "PANO_NODE_BEDROCK_ADVERTISE"
+        const val MEDIA_PORT = 19133
 
-        private val NETHERNET_ONLY = Regex("(?m)^  transport: nethernet[ \\t]*$")
-        private val WEBRTC_PORT_UNSET = Regex("(?m)^  webrtc-port: 0[ \\t]*$")
-        private val STUN_ON = Regex("(?m)^    stun-discovery: true[ \\t]*$")
+        /** Who may send the player address to the signaling: the Portal's router, on the workload's private network. */
+        val TRUSTED_PROXIES = listOf("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16")
 
         /**
-         * An existing config gets what [DEFAULT_CONFIG] sets: NetherNet only (Geyser's default) becomes `both`, STUN
-         * discovery goes off. Anything else stays as it is.
+         * A fresh config: RakNet + NetherNet on 19132, media on [MEDIA_PORT], STUN off (Portals let no workload out on
+         * STUN's ports, and the address is known), the router trusted for the player address.
          */
-        fun withRakNet(text: String): String {
+        val DEFAULT_CONFIG = "# Written by Pano Host; Geyser adds its other settings on the first start.\n" +
+            "bedrock:\n  port: 19132\n  clone-remote-port: false\n  transport: both\n  webrtc-port: $MEDIA_PORT\n" +
+            "  signaling:\n    mode: builtin\n    advertise-addresses: []\n    stun-discovery: false\n" +
+            "remote:\n  auth-type: floodgate\n" +
+            "advanced:\n  bedrock:\n    signaling-trusted-proxies: []\n    prefer-signaling-proxy-address: true\n"
+
+        private val TRANSPORT = Regex("""(?m)^  transport: \w+[ \t]*$""")
+        private val WEBRTC_PORT = Regex("""(?m)^  webrtc-port: \d+[ \t]*$""")
+        private val STUN = Regex("""(?m)^    stun-discovery: \w+[ \t]*$""")
+        private val PREFER_PROXY = Regex("""(?m)^    prefer-signaling-proxy-address: \w+[ \t]*$""")
+
+        /** A 4-space key with its value: inline (`[]`, a scalar) or a list of 6-space `- …` lines below it. */
+        private fun listKey(key: String) = Regex("""(?m)^    $key:[^\n]*(\n      - [^\n]*)*""")
+
+        private fun yamlList(key: String, values: List<String>) =
+            if (values.isEmpty()) "    $key: []" else "    $key:\n" + values.joinToString("\n") { "      - \"$it\"" }
+
+        /**
+         * The Portal settings in a Geyser config, everything else as it is: `transport: both`, media on [MEDIA_PORT],
+         * signaling without STUN, [advertise] as the only advertised address (null = left as it is), the router
+         * trusted and its player address preferred. Keys an old config lacks are left out (Geyser writes them on its next
+         * start, the next node start fills them). Idempotent.
+         */
+        fun portalConfig(text: String, advertise: String?): String {
             var out = text
+                .replace(TRANSPORT, "  transport: both")
+                .replace(WEBRTC_PORT, "  webrtc-port: $MEDIA_PORT")
+                .replace(STUN, "    stun-discovery: false")
+                .replace(PREFER_PROXY, "    prefer-signaling-proxy-address: true")
+                .replace(listKey("signaling-trusted-proxies")) { yamlList("signaling-trusted-proxies", TRUSTED_PROXIES) }
 
-            if (NETHERNET_ONLY.containsMatchIn(out)) {
-                out = out.replace(NETHERNET_ONLY, "  transport: both").replace(WEBRTC_PORT_UNSET, "  webrtc-port: 19133")
+            if (advertise != null && ADDRESS.matches(advertise)) {
+                out = out.replace(listKey("advertise-addresses")) { yamlList("advertise-addresses", listOf(advertise)) }
             }
 
-            return out.replace(STUN_ON, "    stun-discovery: false")
+            return out
         }
+
+        private val ADDRESS = Regex("""^[0-9a-fA-F.:\[\]]{2,60}:\d{1,5}$""")
     }
 }
 

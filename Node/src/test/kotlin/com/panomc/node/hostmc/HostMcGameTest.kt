@@ -112,13 +112,15 @@ class HostMcGameTest {
         val fresh = GeyserSetup.portalConfig(GeyserSetup.DEFAULT_CONFIG, "203.0.113.7:19201")
         val generated = "bedrock:\n  port: 19132\n  webrtc-port: 0\n  transport: nethernet\n  signaling:\n    mode: builtin\n" +
             "    advertise-addresses:\n      - \"1.2.3.4:1\"\n      - \"5.6.7.8:2\"\n    stun-discovery: true\n" +
-            "advanced:\n  bedrock:\n    signaling-trusted-proxies: []\n    prefer-signaling-proxy-address: false\n    other: 1\n"
+            "advanced:\n  bedrock:\n    signaling-trusted-proxies: []\n    prefer-signaling-proxy-address: false\n    other: 1\n" +
+            "    haproxy-protocol-whitelisted-ips: []\n"
         val patched = GeyserSetup.portalConfig(generated, "203.0.113.7:19201")
 
         listOf(fresh, patched).forEach { config ->
             assertTrue("  transport: both" in config && "  webrtc-port: 19133" in config && "    stun-discovery: false" in config, config)
             assertTrue("    advertise-addresses:\n      - \"203.0.113.7:19201\"\n    stun-discovery" in config, config)
             assertTrue("    signaling-trusted-proxies:\n      - \"10.0.0.0/8\"" in config && "    prefer-signaling-proxy-address: true" in config, config)
+            assertTrue("    haproxy-protocol-whitelisted-ips:\n      - \"10.0.0.0/8\"" in config, config)
         }
         assertTrue("    mode: builtin" in patched && "    other: 1" in patched && "1.2.3.4" !in patched)
         assertEquals(patched, GeyserSetup.portalConfig(patched, "203.0.113.7:19201"))

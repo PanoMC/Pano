@@ -128,7 +128,8 @@ class GeyserSetup(
             "bedrock:\n  port: 19132\n  clone-remote-port: false\n  transport: both\n  webrtc-port: $MEDIA_PORT\n" +
             "  signaling:\n    mode: builtin\n    advertise-addresses: []\n    stun-discovery: false\n" +
             "remote:\n  auth-type: floodgate\n" +
-            "advanced:\n  bedrock:\n    signaling-trusted-proxies: []\n    prefer-signaling-proxy-address: true\n"
+            "advanced:\n  bedrock:\n    signaling-trusted-proxies: []\n    prefer-signaling-proxy-address: true\n" +
+            "    haproxy-protocol-whitelisted-ips: []\n"
 
         private val TRANSPORT = Regex("""(?m)^  transport: \w+[ \t]*$""")
         private val WEBRTC_PORT = Regex("""(?m)^  webrtc-port: \d+[ \t]*$""")
@@ -156,6 +157,9 @@ class GeyserSetup(
                 .replace(STUN, "    stun-discovery: false")
                 .replace(PREFER_PROXY, "    prefer-signaling-proxy-address: true")
                 .replace(listKey("signaling-trusted-proxies")) { yamlList("signaling-trusted-proxies", TRUSTED_PROXIES) }
+                // RakNet arrives only through the Portal's Bedrock router (clients before 26.60), with the player's address
+                // in a PROXY header; signaling still takes Traefik's connections without one.
+                .replace(listKey("haproxy-protocol-whitelisted-ips")) { yamlList("haproxy-protocol-whitelisted-ips", TRUSTED_PROXIES) }
 
             if (proxy != null) out = out.replace(HAPROXY_TO_JAVA, "    use-haproxy-protocol: $proxy")
 

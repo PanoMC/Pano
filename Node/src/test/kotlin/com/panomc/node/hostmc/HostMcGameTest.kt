@@ -314,6 +314,43 @@ class HostMcGameTest {
     }
 
     @Test
+    fun `a Bedrock player on a Floodgate server is whitelisted through fwhitelist`() {
+        val backend = FakeBackend(serverDir).apply { installed = true; software = "paper"; state = "RUNNING" }
+        val (controller, _) = settings(backend)
+
+        // No Floodgate: a prefixed name is refused with a hint.
+        assertEquals("INVALID_INPUT", errorCode(call(controller, "players.whitelist", JsonObject().put("name", ".Steve").put("add", true))))
+
+        File(serverDir, "plugins").mkdirs()
+        File(serverDir, "plugins/floodgate-spigot.jar").writeText("jar")
+
+        call(controller, "players.whitelist", JsonObject().put("name", ".Cool_Player").put("add", true))
+        call(controller, "players.whitelist", JsonObject().put("name", ".Steve").put("add", false))
+        call(controller, "players.op", JsonObject().put("name", ".Cool Player").put("op", true))
+        call(controller, "players.whitelist", JsonObject().put("name", "Notch").put("add", true))
+        assertEquals(listOf("fwhitelist add \"Cool Player\"", "fwhitelist remove Steve", "op .Cool_Player", "whitelist add Notch"), backend.commands)
+
+        // A changed prefix in Floodgate's config.
+        File(serverDir, "plugins/floodgate").mkdirs()
+        File(serverDir, "plugins/floodgate/config.yml").writeText("key-file-name: key.pem\nusername-prefix: \"+\" # comment\nreplace-spaces: false\n")
+        backend.commands.clear()
+        call(controller, "players.whitelist", JsonObject().put("name", "+Alex").put("add", true))
+        assertEquals("INVALID_INPUT", errorCode(call(controller, "players.whitelist", JsonObject().put("name", ".Alex").put("add", true))))
+        assertEquals(listOf("fwhitelist add Alex"), backend.commands)
+    }
+
+    @Test
+    fun `Floodgate names follow its config`() {
+        assertEquals(HostServerSettings.FloodgateNames(".", true), HostServerSettings.FloodgateNames.read(null))
+        assertEquals(HostServerSettings.FloodgateNames("*", true), HostServerSettings.FloodgateNames.read("username-prefix: \"\"\n"))
+
+        val names = HostServerSettings.FloodgateNames()
+        assertEquals(HostServerSettings.FloodgatePlayer("Cool Player", ".Cool_Player"), HostServerSettings.bedrockPlayer(".Cool Player", names))
+        assertEquals(null, HostServerSettings.bedrockPlayer(".bad;name", names))
+        assertEquals(null, HostServerSettings.bedrockPlayer("Steve", names))
+    }
+
+    @Test
     fun `bedrock uses the allow list and has no ban`() {
         val backend = FakeBackend(serverDir).apply { installed = true; software = "bedrock"; state = "RUNNING" }
         val (controller, _) = settings(backend)

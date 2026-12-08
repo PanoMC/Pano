@@ -18,6 +18,11 @@ import java.util.UUID
  * queued (`/data/node/pending-commands.json`) and sent once the server is RUNNING again; the reply
  * says `{applied: false, pending: true}`. Bedrock has `allowlist` instead of `whitelist`, and no ban.
  *
+ * Bedrock players on a Java server with Floodgate (Geyser on, or Floodgate from a proxy network) are named
+ * `<username-prefix><gamertag>` (Floodgate's `config.yml`, default `.`, spaces → `_` with `replace-spaces`). The vanilla
+ * whitelist looks such a name up at Mojang and fails, so a prefixed name goes through Floodgate's own `fwhitelist`, which
+ * finds the player's XUID and writes the Floodgate UUID; `op` / `ban` take the Floodgate name as it is.
+ *
  * Properties: only the allow-listed keys are read or written; the network keys the container and
  * the router depend on (`server-port`, `server-ip`, rcon, query) never are.
  *
@@ -39,13 +44,13 @@ class HostServerSettings(
     fun register(controller: HostMcController) {
         controller.register("players.list") { players() }
         controller.register("players.op") { params ->
-            val name = name(params)
+            val name = floodgatePlayer(params)?.javaName ?: name(params)
             val op = params.getBoolean("op") ?: throw HostMcController.invalid("op", "true or false")
 
             command(if (op) "op ${quoted(name)}" else "deop ${quoted(name)}")
         }
         controller.register("players.ban") { params ->
-            val name = name(params)
+            val name = floodgatePlayer(params)?.javaName ?: name(params)
             val ban = params.getBoolean("ban") ?: throw HostMcController.invalid("ban", "true or false")
 
             if (bedrock()) {
@@ -57,10 +62,14 @@ class HostServerSettings(
             command(if (ban) "ban $name${reason?.let { " $it" } ?: ""}" else "pardon $name")
         }
         controller.register("players.whitelist") { params ->
-            val name = name(params)
             val add = params.getBoolean("add") ?: throw HostMcController.invalid("add", "true or false")
+            val bedrockPlayer = floodgatePlayer(params)
 
-            command("${listCommand()} ${if (add) "add" else "remove"} ${quoted(name)}")
+            if (bedrockPlayer != null) {
+                command("fwhitelist ${if (add) "add" else "remove"} ${quotedArgument(bedrockPlayer.gamertag)}")
+            } else {
+                command("${listCommand()} ${if (add) "add" else "remove"} ${quoted(name(params))}")
+            }
         }
         controller.register("players.whitelistMode") { params ->
             val enabled = params.getBoolean("enabled") ?: throw HostMcController.invalid("enabled", "true or false")
@@ -167,6 +176,11 @@ class HostServerSettings(
 
         values.filterKeys { it in ALLOWED_PROPERTIES }.forEach { (key, value) -> result.put(key, value) }
 
+        // The MOTD in the customer's format (`&` codes), from where the software reads it (proxies: their own config).
+        if (!bedrock()) {
+            MotdFormat.read(backend.serverDirectory, backend.software(), values)?.let { result.put("motd", it) } ?: result.remove("motd")
+        }
+
         return result
     }
 
@@ -187,7 +201,13 @@ class HostServerSettings(
             changes[key] = text
         }
 
-        ServerProperties.merge(File(backend.serverDirectory, "server.properties"), changes)
+        val written = LinkedHashMap(changes)
+
+        written["motd"]?.takeIf { !bedrock() }?.let { motd ->
+            if (MotdFormat.writeProxy(backend.serverDirectory, backend.software(), motd)) written.remove("motd") else written["motd"] = MotdFormat.forProperties(motd)
+        }
+
+        ServerProperties.merge(File(backend.serverDirectory, "server.properties"), written)
 
         return JsonObject().put("changed", JsonArray(changes.keys.toList())).put("restartRequired", backend.isRunning())
     }
@@ -290,10 +310,39 @@ class HostServerSettings(
         val pattern = if (bedrock()) BEDROCK_NAME else JAVA_NAME
 
         if (!pattern.matches(name)) {
+            if (!bedrock() && name.isNotEmpty() && !name[0].isLetterOrDigit() && name[0] != '_') {
+                throw HostMcController.invalid("name", "a Bedrock name needs Geyser (Floodgate) on this server")
+            }
+
             throw HostMcController.invalid("name", "not a player name")
         }
 
         return name
+    }
+
+    /** A Floodgate-prefixed name on a Java server with Floodgate; null = an ordinary name (or no Floodgate). */
+    private fun floodgatePlayer(params: JsonObject): FloodgatePlayer? {
+        if (bedrock()) return null
+
+        val name = params.getString("name")?.trim() ?: return null
+        val names = floodgateNames() ?: return null
+
+        if (!name.startsWith(names.prefix)) return null
+
+        return bedrockPlayer(name, names) ?: throw HostMcController.invalid("name", "not a Bedrock player name")
+    }
+
+    /** Floodgate's name settings when its jar is in `plugins/` or `mods/`; null = no Floodgate on this server. */
+    private fun floodgateNames(): FloodgateNames? {
+        val directory = backend.serverDirectory
+
+        return FLOODGATE_DIRS.firstNotNullOfOrNull { (jarDir, dataDir) ->
+            val jar = File(directory, jarDir).listFiles().orEmpty().any {
+                it.isFile && it.name.lowercase().let { name -> name.startsWith("floodgate") && name.endsWith(".jar") }
+            }
+
+            if (jar) FloodgateNames.read(File(directory, "$dataDir/config.yml").takeIf { it.isFile }?.readText()) else null
+        }
     }
 
     private fun names(file: File) = JsonArray(readArray(file).mapNotNull { it.getString("name") })
@@ -304,8 +353,57 @@ class HostServerSettings(
         emptyList()
     }
 
+    /** Floodgate's `username-prefix` and `replace-spaces` (its defaults when the config is not written yet). */
+    data class FloodgateNames(val prefix: String = DEFAULT_PREFIX, val replaceSpaces: Boolean = true) {
+        companion object {
+            const val DEFAULT_PREFIX = "."
+
+            private val PREFIX = Regex("^username-prefix:\\s*[\"']?([^\"'#]*)[\"']?\\s*(#.*)?$")
+            private val SPACES = Regex("^replace-spaces:\\s*(true|false)\\b")
+
+            /** The two keys of Floodgate's `config.yml` (top level); null text = defaults. */
+            fun read(text: String?): FloodgateNames {
+                var names = FloodgateNames()
+
+                text?.lineSequence()?.forEach { line ->
+                    PREFIX.find(line)?.let { names = names.copy(prefix = it.groupValues[1].trim()) }
+                    SPACES.find(line)?.let { names = names.copy(replaceSpaces = it.groupValues[1] == "true") }
+                }
+
+                // An empty prefix cannot tell Bedrock names apart; Floodgate itself falls back to "*" then.
+                return if (names.prefix.isEmpty()) names.copy(prefix = "*") else names
+            }
+        }
+    }
+
+    /** A Bedrock player: [gamertag] as Xbox has it (for `fwhitelist`), [javaName] as Floodgate names it on the server. */
+    data class FloodgatePlayer(val gamertag: String, val javaName: String)
+
     companion object {
         val ACTIONS = setOf("restart", "command", "backup")
+
+        /** Floodgate's jar folder → its data folder (plugins / mods). */
+        private val FLOODGATE_DIRS = listOf("plugins" to "plugins/floodgate", "mods" to "config/floodgate")
+
+        /** Xbox gamertags: letters, digits and spaces (`_` stands for a space in a Floodgate name). */
+        private val GAMERTAG = Regex("^[A-Za-z0-9][A-Za-z0-9 ]{0,15}$")
+
+        /** `<prefix><gamertag>` → the player; null = not a Bedrock name. */
+        fun bedrockPlayer(name: String, names: FloodgateNames): FloodgatePlayer? {
+            if (!name.startsWith(names.prefix)) return null
+
+            val rest = name.substring(names.prefix.length).trim()
+            val gamertag = if (names.replaceSpaces) rest.replace('_', ' ') else rest
+
+            if (!GAMERTAG.matches(gamertag)) return null
+
+            val javaName = (names.prefix + if (names.replaceSpaces) gamertag.replace(' ', '_') else gamertag).take(16)
+
+            return FloodgatePlayer(gamertag, javaName)
+        }
+
+        /** A command argument with spaces goes in quotes (Floodgate's player argument is a quoted string). */
+        private fun quotedArgument(value: String) = if (' ' in value) "\"$value\"" else value
 
         private val ID = Regex("^[A-Za-z0-9-]{1,64}$")
         private val JAVA_NAME = Regex("^[A-Za-z0-9_]{1,16}$")

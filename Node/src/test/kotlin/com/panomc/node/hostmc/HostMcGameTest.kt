@@ -86,7 +86,7 @@ class HostMcGameTest {
     @Test
     fun `geyser and floodgate go in as plugins and come out again`() {
         val urls = mutableListOf<String>()
-        val setup = GeyserSetup(FakeBackend(serverDir)) { url, file -> urls += url; file.parentFile.mkdirs(); file.writeText("jar") }
+        val setup = GeyserSetup(FakeBackend(serverDir), downloads = fakeDownloads(urls))
         val result = JsonObject()
 
         setup.afterInstall("t", request("PAPER", geyser = true), result)
@@ -96,7 +96,7 @@ class HostMcGameTest {
         assertTrue(File(serverDir, "plugins/floodgate-spigot.jar").isFile)
         assertTrue(File(serverDir, "plugins/Geyser-Spigot/config.yml").readText().contains("auth-type: floodgate"))
         assertEquals(
-            "https://download.geysermc.org/v2/projects/geyser/versions/latest/builds/latest/downloads/spigot",
+            "https://download.geysermc.org/v2/projects/geyser/versions/2.12.1/builds/1325/downloads/spigot",
             urls.first()
         )
 
@@ -147,7 +147,7 @@ class HostMcGameTest {
 
     @Test
     fun `node start puts a new Portal address into an existing Geyser config`() {
-        GeyserSetup(FakeBackend(serverDir), advertise = "203.0.113.7:19201") { _, file -> file.parentFile.mkdirs(); file.writeText("jar") }
+        GeyserSetup(FakeBackend(serverDir), advertise = "203.0.113.7:19201", downloads = fakeDownloads())
             .afterInstall("t", request("PAPER", geyser = true), JsonObject())
 
         GeyserSetup(FakeBackend(serverDir), advertise = "198.51.100.2:19300").refresh()
@@ -157,7 +157,7 @@ class HostMcGameTest {
 
     @Test
     fun `geyser on fabric is a mod`() {
-        val setup = GeyserSetup(FakeBackend(serverDir)) { _, file -> file.parentFile.mkdirs(); file.writeText("jar") }
+        val setup = GeyserSetup(FakeBackend(serverDir), downloads = fakeDownloads())
 
         setup.afterInstall("t", request("FABRIC", geyser = true), JsonObject())
 

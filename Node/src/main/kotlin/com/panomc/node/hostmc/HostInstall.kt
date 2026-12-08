@@ -32,7 +32,13 @@ class HostInstall(
         fun afterInstall(taskId: String, request: Request, result: JsonObject)
     }
 
-    data class Request(val software: String, val mcVersion: String, val build: String?, val geyser: Boolean, val keepWorld: Boolean)
+    /**
+     * [behindProxy] = the server is a backend its proxy reaches over the Portal's private network (no router in front):
+     * the install leaves the server's PROXY reading off ([ProxyProtocolSetup]), or the proxy's logins would be dropped.
+     */
+    data class Request(
+        val software: String, val mcVersion: String, val build: String?, val geyser: Boolean, val keepWorld: Boolean, val behindProxy: Boolean = false
+    )
 
     /** Installs software no [HostSoftwareResolver] can (Bedrock). Null = not offered on this node. */
     fun interface Native {
@@ -137,8 +143,8 @@ class HostInstall(
         /** The container's one Java port; the router and a dedicated IP both reach the server there. */
         const val GAME_PORT = 25565
 
-        /** Software that can carry Geyser (+ Floodgate). */
-        val GEYSER_SOFTWARE = setOf("PAPER", "SPIGOT", "PURPUR", "FABRIC", "NEOFORGE")
+        /** Software that can carry Geyser (+ Floodgate); on the proxies Bedrock players reach the whole network. */
+        val GEYSER_SOFTWARE = setOf("PAPER", "SPIGOT", "PURPUR", "FABRIC", "NEOFORGE", "VELOCITY", "BUNGEECORD")
 
         fun parse(params: JsonObject): Request {
             val software = params.getString("software")?.uppercase()?.takeIf { it.isNotBlank() }
@@ -156,7 +162,7 @@ class HostInstall(
                 throw ControlException(422, "INVALID_INPUT", "geyser: unsupported_software")
             }
 
-            return Request(software, mcVersion, build, geyser, params.getBoolean("keepWorld", true))
+            return Request(software, mcVersion, build, geyser, params.getBoolean("keepWorld", true), params.getBoolean("behindProxy", false))
         }
     }
 }

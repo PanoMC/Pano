@@ -53,7 +53,9 @@ class HostMcRuntime(
 
     val content = HostContent(backend, install, reporter, config.stateDir, services.installPlugin, controller::terminal)
 
-    private val geyser = GeyserSetup(backend)
+    private val geyser = GeyserSetup(backend, stateDir = config.stateDir)
+
+    private val floodgate = FloodgateNetwork(backend, config.stateDir, reporter)
 
     private val socket = ControlSocketServer(config.controlSocket, controller, events, logger)
 
@@ -73,6 +75,19 @@ class HostMcRuntime(
         install.addStep(geyser)
 
         controller.registerOp("install") { taskId, params -> install.run(taskId, params) }
+        // The customer's update button (nothing automatic): the newest Geyser + Floodgate, on the next restart.
+        controller.registerOp("geyser.update") { taskId, _ ->
+            reporter.running(taskId, HostMcConfig.SERVER_ID, HostMcController.kindOf("geyser.update"), 10, "Downloading the newest Geyser")
+
+            val result = geyser.update()
+
+            reporter.done(taskId, HostMcConfig.SERVER_ID, HostMcController.kindOf("geyser.update"), "Updated Geyser", result)
+        }
+        // Installed builds without a download (the control plane's view; null = unknown or Geyser off).
+        controller.register("geyser.builds") { _ ->
+            geyser.builds()?.let { JsonObject().put("geyser", it.geyser).put("floodgate", it.floodgate) } ?: JsonObject()
+        }
+        floodgate.register(controller)
 
         settings.register(controller)
         content.register(controller)
@@ -82,6 +97,9 @@ class HostMcRuntime(
         // A move or a new dedicated IP changes the Bedrock address: Geyser gets it before the server starts.
         runCatching { geyser.refresh() }
             .onFailure { logger.warn("Could not update the Geyser config: ${it.message}") }
+
+        runCatching { floodgate.refresh() }
+            .onFailure { logger.warn("Could not update the Floodgate config: ${it.message}") }
 
         runCatching { settings.restoreSchedules() }
             .onFailure { logger.warn("Could not restore the schedules: ${it.message}") }

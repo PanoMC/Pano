@@ -5,30 +5,40 @@ import io.vertx.core.json.JsonArray
 import io.vertx.core.json.JsonObject
 import java.io.File
 import java.net.URLEncoder
+import java.nio.file.Files
+import java.nio.file.StandardCopyOption
 
 /**
- * Geyser + Floodgate on a Java server (the `geyser` switch): Bedrock players join the Java server.
+ * Geyser + Floodgate on a Java server or a proxy (the `geyser` switch): Bedrock players join the Java server.
  *
- * Plugins on Paper / Spigot / Purpur, mods on Fabric / NeoForge, from GeyserMC's own download API.
- * Switched off, both jars are removed again (their config folders stay, for the next time). A
- * first config is written only where none exists (Floodgate as the auth type); the Portal settings ([portalConfig]) go
- * into it on every install and every node start ([refresh]), so a new address (a move, a dedicated IP) is in place before
- * the server starts.
+ * Plugins on Paper / Spigot / Purpur and on the proxies Velocity / BungeeCord, mods on Fabric / NeoForge. Geyser comes from
+ * GeyserMC's own download API, Floodgate from there too (plugins) or from Modrinth (Floodgate-Modded: Fabric / NeoForge);
+ * every jar is checked against the hash its source publishes ([GeyserDownloads]). Switched off, both jars are removed
+ * again (their config folders stay, for the next time). A first config is written only where none exists (Floodgate as
+ * the auth type); the Portal settings ([portalConfig]) go into it on every install and every node start ([refresh]), so a
+ * new address (a move, a dedicated IP) is in place before the server starts. The installed builds are kept in
+ * `<stateDir>/geyser.json` and reported (`geyserBuild`, `floodgateBuild`); [update] replaces both with the newest builds
+ * (the customer's update button, nothing automatic).
  *
  * How Bedrock players come in (owner 2026-12-07, tested with a 26.65 client): over NetherNet, which needs TCP signaling
  * on the address they type and a UDP media port. The Portal's Bedrock router takes `<name>:19132/tcp` and passes the
  * signaling by its `Host` to this container's 19132 (Geyser's built-in signaling, the router as a trusted proxy); the
  * media port is `webrtc-port` 19133, published by the agent on the port named in `PANO_NODE_BEDROCK_ADVERTISE`
  * (`<ip>:<port>`), which Geyser hands to the players. RakNet stays on 19132/udp (`transport: both`) for older clients.
+ *
+ * On a proxy Geyser joins the proxy itself without a network connection (`use-direct-connection`, a local Netty channel
+ * run through the proxy's own pipeline): Velocity puts its PROXY decoder on that channel when `haproxy-protocol` is on,
+ * BungeeCord copies Geyser's own `use-haproxy-protocol` into the listener it builds for it. Either way Geyser sends the
+ * header exactly when the proxy reads one ([serverReadsProxy]), with the Bedrock player's real address.
  */
 class GeyserSetup(
     private val backend: HostMcBackend,
     private val advertise: String? = System.getenv(ADVERTISE_ENV),
-    private val download: (String, File) -> Unit = { url, file -> Downloader.download(url, file) { } }
+    private val downloads: GeyserDownloads = GeyserDownloads(),
+    private val stateDir: File? = null
 ) : HostInstall.Step {
     override fun afterInstall(taskId: String, request: HostInstall.Request, result: JsonObject) {
         val platform = PLATFORMS[request.software]
-        val directory = backend.serverDirectory
 
         if (platform == null) {
             result.put("geyser", false)
@@ -36,43 +46,60 @@ class GeyserSetup(
             return
         }
 
-        val target = File(directory, if (platform.mods) "mods" else "plugins")
-
-        // Off, or a reinstall over an older pair: what is there goes first.
-        target.listFiles().orEmpty()
-            .filter { file -> file.isFile && JAR_NAMES.any { file.name.lowercase().startsWith(it) } && file.name.endsWith(".jar") }
-            .forEach { it.delete() }
+        // Off, or a reinstall over an older pair: what is there goes first (a proxy network's Floodgate stays).
+        removeJars(platform, floodgate = !networkFloodgate())
 
         if (!request.geyser) {
+            saveBuilds(null)
             result.put("geyser", false)
 
             return
         }
 
-        target.mkdirs()
+        val builds = install(platform, request.mcVersion)
 
-        download(downloadUrl("geyser", platform.id), File(target, "Geyser-${platform.label}.jar"))
-        download(downloadUrl("floodgate", platform.id), File(target, "floodgate-${platform.id}.jar"))
+        writeConfig(platform)
+        saveBuilds(builds)
 
-        val configDirectory = File(directory, if (platform.mods) "config/Geyser-${platform.label}" else "plugins/Geyser-${platform.label}")
-        val config = File(configDirectory, "config.yml")
+        result.put("geyser", true).put("geyserBuild", builds.geyser).put("floodgateBuild", builds.floodgate)
+    }
 
-        val proxy = serverReadsProxy(directory, platform)
+    /** The installed Geyser / Floodgate builds (null = not known: Geyser off, or installed by an older pano-node). */
+    fun builds(): Builds? = stateFile()?.takeIf { it.isFile }?.let { file ->
+        runCatching { JsonObject(file.readText()) }.getOrNull()?.let { Builds(it.getString("geyser"), it.getString("floodgate")) }
+    }
 
-        if (!config.exists()) {
-            configDirectory.mkdirs()
-            config.writeText(portalConfig(DEFAULT_CONFIG, advertise, proxy))
-        } else {
-            config.writeText(portalConfig(config.readText(), advertise, proxy))
+    /**
+     * `geyser.update`: the newest Geyser + Floodgate builds for this server's platform, each checked against its hash and
+     * put in place of the old jar in one rename, the Portal settings written again. Takes effect on the next restart.
+     * Returns `{geyser {from, to}, floodgate {from, to}, updated, restartRequired}`.
+     */
+    fun update(): JsonObject {
+        val software = backend.software()?.uppercase()
+        val platform = PLATFORMS[software] ?: throw ControlException(422, "GEYSER_UNSUPPORTED", "This server software has no Geyser.")
+        val directory = File(backend.serverDirectory, platform.jarDir)
+
+        if (!backend.installed() || directory.listFiles().orEmpty().none { isGeyserJar(it) }) {
+            throw ControlException(409, "GEYSER_OFF", "Geyser is not installed on this server.")
         }
 
-        result.put("geyser", true)
+        val before = builds()
+        val after = install(platform, backend.mcVersion())
+
+        writeConfig(platform)
+        saveBuilds(after)
+
+        return JsonObject()
+            .put("geyser", JsonObject().put("from", before?.geyser).put("to", after.geyser))
+            .put("floodgate", JsonObject().put("from", before?.floodgate).put("to", after.floodgate))
+            .put("updated", before == null || before != after)
+            .put("restartRequired", backend.isRunning())
     }
 
     /** Node start: the Portal settings go into every Geyser config there is (none = Geyser is off). */
     fun refresh() {
         PLATFORMS.values.distinct().forEach { platform ->
-            val config = File(backend.serverDirectory, "${if (platform.mods) "config" else "plugins"}/Geyser-${platform.label}/config.yml")
+            val config = File(backend.serverDirectory, "${platform.geyserDir}/config.yml")
 
             if (config.isFile) {
                 val text = config.readText()
@@ -83,35 +110,120 @@ class GeyserSetup(
         }
     }
 
-    data class Platform(val id: String, val label: String, val mods: Boolean)
+    /** Downloads both jars next to the old ones and swaps each in with one rename; the old pair goes only then. */
+    private fun install(platform: Platform, mcVersion: String?): Builds {
+        val target = File(backend.serverDirectory, platform.jarDir)
+        val geyser = downloads.geyser(platform.id)
+        val floodgate = downloads.floodgate(platform.floodgate, mcVersion)
+
+        target.mkdirs()
+
+        val staged = listOf(geyser to "Geyser-${platform.label}.jar", floodgate to "floodgate-${platform.floodgate.label}.jar").map { (build, name) ->
+            val part = File(target, ".pano-$name.part")
+
+            part.delete()
+            downloads.fetch(build, part)
+
+            part to File(target, name)
+        }
+
+        removeJars(platform, keep = staged.map { it.second.name }.toSet())
+        staged.forEach { (part, jar) -> Files.move(part.toPath(), jar.toPath(), StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING) }
+
+        return Builds(geyser.build, floodgate.build)
+    }
+
+    private fun writeConfig(platform: Platform) {
+        val directory = backend.serverDirectory
+        val config = File(directory, "${platform.geyserDir}/config.yml")
+        val proxy = serverReadsProxy(directory, platform)
+
+        if (!config.exists()) {
+            config.parentFile.mkdirs()
+            config.writeText(portalConfig(DEFAULT_CONFIG, advertise, proxy))
+        } else {
+            config.writeText(portalConfig(config.readText(), advertise, proxy))
+        }
+    }
+
+    /** Geyser (and, with [floodgate], Floodgate) jars in [platform]'s folder; [keep] stays. */
+    private fun removeJars(platform: Platform, keep: Set<String> = emptySet(), floodgate: Boolean = true) {
+        File(backend.serverDirectory, platform.jarDir).listFiles().orEmpty()
+            .filter { isGeyserJar(it) && it.name !in keep && (floodgate || !it.name.lowercase().startsWith("floodgate")) }
+            .forEach { it.delete() }
+    }
+
+    /** A proxy network put Floodgate on this backend ([FloodgateNetwork]): a Geyser switch leaves it alone. */
+    private fun networkFloodgate(): Boolean = stateDir?.let { File(it, FloodgateNetwork.STATE_FILE).isFile } == true
+
+    private fun stateFile(): File? = stateDir?.let { File(it, STATE_FILE) }
+
+    private fun saveBuilds(builds: Builds?) {
+        val file = stateFile() ?: return
+
+        if (builds == null) {
+            file.delete()
+
+            return
+        }
+
+        file.parentFile.mkdirs()
+        file.writeText(JsonObject().put("geyser", builds.geyser).put("floodgate", builds.floodgate).encodePrettily())
+    }
+
+    /** Geyser and Floodgate builds as their sources number them (Geyser `1325`, Floodgate `141` or Modrinth's `2.2.7-b69`). */
+    data class Builds(val geyser: String?, val floodgate: String?)
+
+    /**
+     * A platform Geyser runs on: [id] = GeyserMC's download id, [label] = the jar / config folder suffix, [mods] = a mod
+     * loader, [floodgate] = where its Floodgate comes from, [proxy] = Velocity / BungeeCord.
+     */
+    data class Platform(val id: String, val label: String, val mods: Boolean, val floodgate: GeyserDownloads.Floodgate, val proxy: Boolean = false) {
+        val jarDir get() = if (mods) "mods" else "plugins"
+        val geyserDir get() = "${if (mods) "config" else "plugins"}/Geyser-$label"
+    }
 
     companion object {
+        private val SPIGOT = Platform("spigot", "Spigot", false, GeyserDownloads.Floodgate.SPIGOT)
+
         val PLATFORMS = mapOf(
-            "PAPER" to Platform("spigot", "Spigot", false),
-            "SPIGOT" to Platform("spigot", "Spigot", false),
-            "PURPUR" to Platform("spigot", "Spigot", false),
-            "FABRIC" to Platform("fabric", "Fabric", true),
-            "NEOFORGE" to Platform("neoforge", "NeoForge", true)
+            "PAPER" to SPIGOT,
+            "SPIGOT" to SPIGOT,
+            "PURPUR" to SPIGOT,
+            "FABRIC" to Platform("fabric", "Fabric", true, GeyserDownloads.Floodgate.FABRIC),
+            "NEOFORGE" to Platform("neoforge", "NeoForge", true, GeyserDownloads.Floodgate.NEOFORGE),
+            "VELOCITY" to Platform("velocity", "Velocity", false, GeyserDownloads.Floodgate.VELOCITY, proxy = true),
+            "BUNGEECORD" to Platform("bungeecord", "BungeeCord", false, GeyserDownloads.Floodgate.BUNGEE, proxy = true)
         )
+
+        const val STATE_FILE = "geyser.json"
 
         private val JAR_NAMES = listOf("geyser-", "floodgate-", "floodgate.")
 
-        fun downloadUrl(project: String, platform: String) =
-            "https://download.geysermc.org/v2/projects/$project/versions/latest/builds/latest/downloads/$platform"
+        fun isGeyserJar(file: File): Boolean =
+            file.isFile && file.name.endsWith(".jar") && JAR_NAMES.any { file.name.lowercase().startsWith(it) }
 
         /**
          * Whether the server expects a PROXY header on every connection ([ProxyProtocolSetup] ran before this step): Geyser
          * must then send one too, or the server drops its players ("End of stream", seen 2026-12-07 with a 26.65 client).
+         * Velocity: `haproxy-protocol = true` in `velocity.toml`; BungeeCord: `proxy_protocol: true` in `config.yml`.
          */
-        fun serverReadsProxy(directory: File, platform: Platform): Boolean =
-            if (platform.mods) {
-                File(directory, "mods").listFiles().orEmpty().any { it.name.startsWith(ProxyProtocolSetup.MOD_FILE_PREFIX) }
-            } else {
-                listOf(ProxyProtocolSetup.PAPER_GLOBAL, ProxyProtocolSetup.PAPER_LEGACY)
-                    .any { File(directory, it).takeIf(File::isFile)?.readText()?.let(PROXY_ON::containsMatchIn) == true }
-            }
+        fun serverReadsProxy(directory: File, platform: Platform): Boolean = when {
+            platform.id == "velocity" ->
+                File(directory, ProxyProtocolSetup.VELOCITY_FILE).takeIf(File::isFile)?.readText()?.let(VELOCITY_PROXY_ON::containsMatchIn) == true
+
+            platform.id == "bungeecord" ->
+                File(directory, ProxyProtocolSetup.BUNGEE_FILE).takeIf(File::isFile)?.readText()?.let(BUNGEE_PROXY_ON::containsMatchIn) == true
+
+            platform.mods -> File(directory, "mods").listFiles().orEmpty().any { it.name.startsWith(ProxyProtocolSetup.MOD_FILE_PREFIX) }
+
+            else -> listOf(ProxyProtocolSetup.PAPER_GLOBAL, ProxyProtocolSetup.PAPER_LEGACY)
+                .any { File(directory, it).takeIf(File::isFile)?.readText()?.let(PROXY_ON::containsMatchIn) == true }
+        }
 
         private val PROXY_ON = Regex("""(?m)^\s+proxy-protocol:\s*true\b""")
+        private val VELOCITY_PROXY_ON = Regex("""(?m)^\s*haproxy-protocol\s*=\s*true\b""")
+        private val BUNGEE_PROXY_ON = Regex("""(?m)^[\s-]*proxy_protocol:\s*true\b""")
 
         /** `<ip>:<port>` players reach the media (`webrtc-port`) on; set by the Portal agent. */
         const val ADVERTISE_ENV = "PANO_NODE_BEDROCK_ADVERTISE"
@@ -129,7 +241,9 @@ class GeyserSetup(
             "  signaling:\n    mode: builtin\n    advertise-addresses: []\n    stun-discovery: false\n" +
             "remote:\n  auth-type: floodgate\n" +
             "advanced:\n  bedrock:\n    signaling-trusted-proxies: []\n    prefer-signaling-proxy-address: true\n" +
-            "    haproxy-protocol-whitelisted-ips: []\n"
+            "    haproxy-protocol-whitelisted-ips: []\n" +
+            // Set by [portalConfig] from the first install on (Geyser's own default is false).
+            "  java:\n    use-haproxy-protocol: false\n"
 
         private val TRANSPORT = Regex("""(?m)^  transport: \w+[ \t]*$""")
         private val WEBRTC_PORT = Regex("""(?m)^  webrtc-port: \d+[ \t]*$""")
@@ -201,16 +315,22 @@ class ProxyProtocolSetup(
 
         val enabled = when (request.software) {
             "PAPER", "PURPUR", "FOLIA" -> {
+                // Behind its proxy on the private network no router sends the header: reading it stays off (the
+                // server can still read it, which is what the report says).
+                val on = !request.behindProxy
+
                 if (legacyPaper(request.mcVersion)) {
-                    enablePaper(File(directory, PAPER_LEGACY), "settings")
+                    enablePaper(File(directory, PAPER_LEGACY), "settings", on)
                 } else {
-                    enablePaper(File(directory, PAPER_GLOBAL))
+                    enablePaper(File(directory, PAPER_GLOBAL), enabled = on)
                 }
 
                 true
             }
 
-            "FABRIC", "FORGE", "NEOFORGE" -> installMod(directory, request.software.lowercase(), request.mcVersion)
+            "FABRIC", "FORGE", "NEOFORGE" -> installMod(directory, request.software.lowercase(), request.mcVersion).also { installed ->
+                if (installed && request.behindProxy) proxySupportOff(directory)
+            }
 
             "VELOCITY" -> {
                 val file = File(directory, VELOCITY_FILE)
@@ -281,6 +401,13 @@ class ProxyProtocolSetup(
         }
 
         return false
+    }
+
+    /** proxy-protocol-support (the one mod that turns away connections without the header) switched off. */
+    private fun proxySupportOff(directory: File) {
+        val config = File(directory, PROXY_SUPPORT_FILE)
+
+        if (config.isFile) config.writeText(config.readText().replace(PROXY_SUPPORT_ON, "\"enableProxyProtocol\": false"))
     }
 
     /** A Modrinth proxy-protocol mod and the config Pano writes for it (path relative to the server, text). */
@@ -410,29 +537,33 @@ class ProxyProtocolSetup(
 
         const val MOD_FILE_PREFIX = "pano-proxy-protocol-"
 
+        const val PROXY_SUPPORT_FILE = "config/proxy_protocol_support.json"
+
+        private val PROXY_SUPPORT_ON = Regex(""""enableProxyProtocol"\s*:\s*true""")
+
         /**
-         * Sets `proxies.proxy-protocol: true` in a Paper global config, keeping every other line.
+         * Sets `proxies.proxy-protocol` to [enabled] (default true) in a Paper global config, keeping every other line.
          * A missing file gets just that block: Paper fills in its defaults around it on start.
          */
-        fun enablePaper(file: File, section: String = "proxies") {
+        fun enablePaper(file: File, section: String = "proxies", enabled: Boolean = true) {
             if (!file.isFile) {
                 file.parentFile?.mkdirs()
-                file.writeText("$section:\n  proxy-protocol: true\n")
+                file.writeText("$section:\n  proxy-protocol: $enabled\n")
 
                 return
             }
 
-            file.writeText(withProxyProtocol(file.readText(), section))
+            file.writeText(withProxyProtocol(file.readText(), section, enabled))
         }
 
-        fun withProxyProtocol(text: String, name: String = "proxies"): String {
+        fun withProxyProtocol(text: String, name: String = "proxies", enabled: Boolean = true): String {
             val lines = text.lines().toMutableList()
             val section = lines.indexOfFirst { it.trimEnd() == "$name:" }
 
             if (section < 0) {
                 val body = text.trimEnd('\n')
 
-                return (if (body.isEmpty()) "" else "$body\n") + "$name:\n  proxy-protocol: true\n"
+                return (if (body.isEmpty()) "" else "$body\n") + "$name:\n  proxy-protocol: $enabled\n"
             }
 
             var index = section + 1
@@ -441,7 +572,7 @@ class ProxyProtocolSetup(
                 val line = lines[index]
 
                 if (line.trimStart().startsWith("proxy-protocol:") && line.length - line.trimStart().length == 2) {
-                    lines[index] = "  proxy-protocol: true"
+                    lines[index] = "  proxy-protocol: $enabled"
 
                     return lines.joinToString("\n")
                 }
@@ -449,7 +580,7 @@ class ProxyProtocolSetup(
                 index++
             }
 
-            lines.add(section + 1, "  proxy-protocol: true")
+            lines.add(section + 1, "  proxy-protocol: $enabled")
 
             return lines.joinToString("\n")
         }

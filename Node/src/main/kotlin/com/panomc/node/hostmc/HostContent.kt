@@ -61,7 +61,9 @@ class HostContent(
                 throw HostMcController.invalid("files", "more than ${ModpackIndex.MAX_FILES} files")
             }
 
-            val request = HostInstall.Request(loaderSoftware(pack.loader), pack.mcVersion, pack.loaderVersion, false, true)
+            val request = HostInstall.Request(
+                loaderSoftware(pack.loader), pack.mcVersion, pack.loaderVersion, false, true, params.getBoolean("behindProxy", false)
+            )
 
             install.installServer(taskId, request)
 

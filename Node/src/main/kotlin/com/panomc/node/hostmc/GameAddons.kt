@@ -40,6 +40,10 @@ class GeyserSetup(
     override fun afterInstall(taskId: String, request: HostInstall.Request, result: JsonObject) {
         val platform = PLATFORMS[request.software]
 
+        // A software change carries the old plugins / mods over: Geyser / Floodgate of another platform (the Spigot pair in
+        // `plugins/` on what is now Fabric, seen in the e2e 2026-12-08) can't run here and go, whatever the switch says.
+        removeOtherPlatforms(platform, request.software)
+
         if (platform == null) {
             result.put("geyser", false)
 
@@ -151,6 +155,31 @@ class GeyserSetup(
         File(backend.serverDirectory, platform.jarDir).listFiles().orEmpty()
             .filter { isGeyserJar(it) && it.name !in keep && (floodgate || !it.name.lowercase().startsWith("floodgate")) }
             .forEach { it.delete() }
+    }
+
+    /**
+     * Geyser / Floodgate jars and their folders of every platform family but [platform]'s (all of them for software without
+     * Geyser); a `plugins/` or `mods/` folder left empty by that goes too. A proxy network's Floodgate on [software] (Folia
+     * has no Geyser but takes it) stays.
+     */
+    private fun removeOtherPlatforms(platform: Platform?, software: String) {
+        val directory = backend.serverDirectory
+        val others = PLATFORMS.values.distinct().filter { platform == null || it.mods != platform.mods }
+        val network = FloodgateNetwork.BACKENDS[software]?.jarDir?.takeIf { networkFloodgate() }
+
+        others.map { it.jarDir }.distinct().forEach { jarDir ->
+            val jars = File(directory, jarDir)
+            val stray = jars.listFiles().orEmpty().filter { isGeyserJar(it) && !(jarDir == network && it.name.lowercase().startsWith("floodgate")) }
+
+            if (stray.isEmpty()) return@forEach
+
+            stray.forEach { it.delete() }
+            // Their folders under the plugins folder belong to those jars only (a mod loader's `config/` is shared, kept).
+            if (jarDir == "plugins") {
+                jars.listFiles().orEmpty().filter { it.isDirectory && (it.name.startsWith("Geyser-") || (it.name == "floodgate" && network != jarDir)) }.forEach { it.deleteRecursively() }
+            }
+            if (jars.listFiles().isNullOrEmpty()) jars.delete()
+        }
     }
 
     /** A proxy network put Floodgate on this backend ([FloodgateNetwork]): a Geyser switch leaves it alone. */

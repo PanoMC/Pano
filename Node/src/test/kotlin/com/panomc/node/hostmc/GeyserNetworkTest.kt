@@ -85,6 +85,36 @@ class GeyserNetworkTest {
     }
 
     @Test
+    fun `a software change away from Spigot leaves no Spigot Geyser or Floodgate behind`() {
+        // Paper with Geyser, then Fabric (the carry-over brings `plugins/` along): Geyser off on Fabric.
+        File(serverDir, "plugins/Geyser-Spigot").mkdirs()
+        File(serverDir, "plugins/floodgate").mkdirs()
+        File(serverDir, "plugins/Geyser-Spigot.jar").writeText("jar")
+        File(serverDir, "plugins/floodgate-spigot.jar").writeText("jar")
+
+        GeyserSetup(FakeBackend(serverDir), downloads = fakeDownloads()).afterInstall("t", request("FABRIC", geyser = false), JsonObject())
+
+        assertFalse(File(serverDir, "plugins").exists())
+
+        // A plugin of the customer keeps the folder; Geyser off on Paper removes both jars, the config folders stay.
+        File(serverDir, "plugins/Geyser-Spigot").mkdirs()
+        File(serverDir, "plugins/Geyser-Spigot.jar").writeText("jar")
+        File(serverDir, "plugins/floodgate-spigot.jar").writeText("jar")
+        File(serverDir, "plugins/LuckPerms.jar").writeText("jar")
+
+        GeyserSetup(FakeBackend(serverDir), downloads = fakeDownloads()).afterInstall("t", request("PAPER", geyser = false), JsonObject())
+
+        assertEquals(setOf("Geyser-Spigot", "LuckPerms.jar"), File(serverDir, "plugins").list()!!.toSet())
+
+        // A Geyser that can't be installed (no Floodgate-Modded build) still cleans up first.
+        File(serverDir, "plugins/floodgate-spigot.jar").writeText("jar")
+        runCatching {
+            GeyserSetup(FakeBackend(serverDir), downloads = GeyserDownloads(get = { "[]" }, download = { _, _, _, _ -> })).afterInstall("t", request("FABRIC"), JsonObject())
+        }
+        assertEquals(setOf("LuckPerms.jar"), File(serverDir, "plugins").list()!!.toSet())
+    }
+
+    @Test
     fun `the update button swaps both jars for the newest builds and reports them`() {
         var build = 1300
         val backend = FakeBackend(serverDir).apply { installed = true; software = "paper"; version = "1.21.4" }

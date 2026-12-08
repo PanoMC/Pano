@@ -176,6 +176,27 @@ class HostContentTest {
     }
 
     @Test
+    fun `a GitHub release jar needs a release URL and its SHA-256`() {
+        val s = setup(FakeBackend(serverDir).apply { installed = true; software = "bungeecord"; state = "STOPPED" })
+        val sha = "f2f3a3df266b0d3cc241f67bf87d6cdb6f12ecd0d556bd8e07a5e58dcf7e1d47"
+        val url = "https://github.com/lucko/BungeeGuard/releases/download/v1.4.0/BungeeGuard.jar"
+        fun install(id: String, params: JsonObject) =
+            task(s.controller, id, "content.install", params.put("kind", "plugin").put("source", "GITHUB").put("fileName", "BungeeGuard.jar"))
+
+        assertEquals("FAILED", install("g0", JsonObject().put("url", url)).getString("status"))
+        assertEquals("FAILED", install("g1", JsonObject().put("url", "https://evil.example/BungeeGuard.jar").put("sha256", sha)).getString("status"))
+        assertEquals("FAILED", install("g2", JsonObject().put("url", "https://github.com/lucko/BungeeGuard/archive/main.jar").put("sha256", sha)).getString("status"))
+        assertEquals("FAILED", install("g3", JsonObject().put("url", url).put("sha256", "abc")).getString("status"))
+        assertTrue(s.plugins.isEmpty())
+
+        val frame = install("g4", JsonObject().put("url", url).put("sha256", sha.uppercase()).put("projectId", "lucko/BungeeGuard").put("versionId", "v1.4.0"))
+
+        assertEquals("DONE", frame.getString("status"), frame.encode())
+        assertEquals(sha, s.plugins.single().sha256)
+        assertEquals("plugins", s.plugins.single().targetDir)
+    }
+
+    @Test
     fun `bedrock takes no plugins`() {
         val s = setup(FakeBackend(serverDir).apply { installed = true; software = "bedrock" })
 

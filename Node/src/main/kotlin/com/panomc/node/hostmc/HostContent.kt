@@ -221,6 +221,15 @@ class HostContent(
             ?: throw HostMcController.invalid("source", "one of ${SOURCES.joinToString("|")}")
 
         requireHttps(url, "url")
+
+        val sha256 = params.getString("sha256")?.lowercase()?.also { if (!SHA256.matches(it)) throw HostMcController.invalid("sha256", "64 hex digits") }
+
+        // A GitHub release asset (BungeeGuard for a proxy network, owner decision K2): only a release download, pinned by SHA-256.
+        if (source == "GITHUB") {
+            if (!GITHUB_RELEASE.matches(url)) throw HostMcController.invalid("url", "a GitHub release download")
+            if (sha256 == null) throw HostMcController.invalid("sha256", "required for GITHUB")
+        }
+
         requireJavaServer()
 
         val inner = "$taskId:content"
@@ -233,6 +242,7 @@ class HostContent(
                 filename = fileName,
                 targetDir = dirOf(kind),
                 sha1 = params.getString("sha1"),
+                sha256 = sha256,
                 replaceFilename = params.getString("replaceFileName")?.takeIf { PluginInstallService.isJarName(it) }
             )
         )
@@ -336,7 +346,12 @@ class HostContent(
     }
 
     companion object {
-        val SOURCES = setOf("MODRINTH", "HANGAR", "CURSEFORGE")
+        val SOURCES = setOf("MODRINTH", "HANGAR", "CURSEFORGE", "GITHUB")
+
+        private val SHA256 = Regex("^[0-9a-f]{64}$")
+
+        /** `https://github.com/<owner>/<repo>/releases/download/<tag>/<file>.jar`. */
+        private val GITHUB_RELEASE = Regex("""^https://github\.com/[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+/releases/download/[A-Za-z0-9_.+-]+/[A-Za-z0-9_.+-]+\.jar$""")
 
         private val OVERRIDE_DIRS = listOf("overrides", "server-overrides")
         private const val DISABLED_SUFFIX = ".disabled"

@@ -52,7 +52,9 @@ class ControlSocketServer(
     private val socketFile: File,
     private val routes: ControlRoutes,
     private val events: HostEvents,
-    private val logger: NodeLogger
+    private val logger: NodeLogger,
+    /** How often [watchSocket] checks that the socket file is still there (0 = never). */
+    private val watchMillis: Long = SOCKET_WATCH_MILLIS
 ) {
     private val running = AtomicBoolean(false)
 
@@ -64,7 +66,44 @@ class ControlSocketServer(
         Thread(runnable, "pano-control").apply { isDaemon = true }
     }
 
+    private var watcher: Thread? = null
+
     fun start() {
+        running.set(true)
+        bind()
+
+        if (watchMillis > 0) {
+            watcher = Thread({ watchSocket() }, "pano-control-watch").apply {
+                isDaemon = true
+                start()
+            }
+        }
+    }
+
+    /**
+     * The socket file can vanish under a listening server (a second node process starting and stopping in the container,
+     * a cleanup of the mounted directory): the agent then finds nothing to connect to, for good (seen on the sim Portal
+     * 2026-12-08: "not connected" for 30+ min, only a container recreate helped). The file is checked every [watchMillis]
+     * and the socket bound again when it is gone.
+     */
+    private fun watchSocket() {
+        while (running.get()) {
+            try {
+                Thread.sleep(watchMillis)
+            } catch (_: InterruptedException) {
+                return
+            }
+
+            if (running.get() && !socketFile.exists()) {
+                logger.warn("Control socket file ${socketFile.path} is gone; binding it again.")
+
+                runCatching { bind() }.onFailure { logger.warn("Binding the control socket again failed: ${it.message}") }
+            }
+        }
+    }
+
+    @Synchronized
+    private fun bind() {
         socketFile.absoluteFile.parentFile?.mkdirs()
 
         // A socket file left by the previous run (a crash, a container restart) would make bind fail.
@@ -82,8 +121,10 @@ class ControlSocketServer(
             socketFile.setWritable(true, true)
         }
 
+        val old = channel
+
         channel = server
-        running.set(true)
+        runCatching { old?.close() }
 
         acceptor = Thread({ acceptLoop(server) }, "pano-control-accept").apply {
             isDaemon = true
@@ -96,6 +137,7 @@ class ControlSocketServer(
     fun stop() {
         running.set(false)
 
+        watcher?.interrupt()
         runCatching { channel?.close() }
 
         events.closeAll()
@@ -107,11 +149,12 @@ class ControlSocketServer(
     }
 
     private fun acceptLoop(server: ServerSocketChannel) {
-        while (running.get()) {
+        // A server replaced by [bind] (its file was gone) ends its loop once it is closed.
+        while (running.get() && server.isOpen) {
             val client = try {
                 server.accept()
             } catch (exception: Exception) {
-                if (running.get()) {
+                if (running.get() && server.isOpen) {
                     logger.warn("Control socket accept failed: ${exception.message}")
                 }
 
@@ -191,6 +234,7 @@ class ControlSocketServer(
         private const val MAX_HEADER_LINE = 8192
         private const val MAX_HEADERS = 64
         private const val KEEPALIVE_MILLIS = 15_000L
+        const val SOCKET_WATCH_MILLIS = 15_000L
 
         /**
          * Unix sockets need JDK 16+; the node is compiled for 11 (ordinary nodes still run there), so

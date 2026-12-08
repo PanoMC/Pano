@@ -224,6 +224,31 @@ class HostMcControlTest {
     }
 
     @Test
+    fun `a socket file that vanished is bound again`() {
+        assumeTrue(Runtime.version().feature() >= 16, "needs a JDK with unix sockets")
+
+        val socketFile = File(dir, "w.sock")
+        val events = HostEvents()
+        val backend = FakeBackend(dir).apply { installed = true; state = "RUNNING"; software = "paper" }
+        val (controller, _) = controllerFor(backend, events)
+        val server = ControlSocketServer(socketFile, controller, events, NodeLogger("test"), watchMillis = 50)
+
+        server.start()
+
+        try {
+            Files.delete(socketFile.toPath())
+
+            val deadline = System.currentTimeMillis() + 5000
+            while (!socketFile.exists() && System.currentTimeMillis() < deadline) Thread.sleep(20)
+
+            val reply = request(socketFile, "POST", "/v1/call", """{"method":"server.status"}""")
+            assertTrue(reply.startsWith("HTTP/1.1 200"), reply)
+        } finally {
+            server.stop()
+        }
+    }
+
+    @Test
     fun `the socket answers calls and streams events`() {
         // Unix sockets need JDK 16+; the node's tests run on its Java 11 toolchain unless told otherwise.
         assumeTrue(Runtime.version().feature() >= 16, "needs a JDK with unix sockets")

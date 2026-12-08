@@ -37,9 +37,11 @@ class HostInstall(
     /**
      * [behindProxy] = the server is a backend its proxy reaches over the Portal's private network (no router in front):
      * the install leaves the server's PROXY reading off ([ProxyProtocolSetup]), or the proxy's logins would be dropped.
+     * [viaVersion] = ViaVersion next to Geyser on a plugin server ([ViaVersionSetup]; null = an older control plane, left as it is).
      */
     data class Request(
-        val software: String, val mcVersion: String, val build: String?, val geyser: Boolean, val keepWorld: Boolean, val behindProxy: Boolean = false
+        val software: String, val mcVersion: String, val build: String?, val geyser: Boolean, val keepWorld: Boolean, val behindProxy: Boolean = false,
+        val viaVersion: Boolean? = null
     )
 
     /** Installs software no [HostSoftwareResolver] can (Bedrock). Null = not offered on this node. */
@@ -165,7 +167,10 @@ class HostInstall(
                 throw ControlException(422, "INVALID_INPUT", "geyser: unsupported_software")
             }
 
-            return Request(software, mcVersion, build, geyser, params.getBoolean("keepWorld", true), params.getBoolean("behindProxy", false))
+            return Request(
+                software, mcVersion, build, geyser, params.getBoolean("keepWorld", true), params.getBoolean("behindProxy", false),
+                params.getValue("viaVersion") as? Boolean
+            )
         }
     }
 }

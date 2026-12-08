@@ -56,6 +56,8 @@ class HostMcRuntime(
 
     private val geyser = GeyserSetup(backend, stateDir = config.stateDir)
 
+    private val viaVersion = ViaVersionSetup(backend, config.stateDir)
+
     private val floodgate = FloodgateNetwork(backend, config.stateDir, reporter)
 
     private val socket = ControlSocketServer(config.controlSocket, controller, events, logger)
@@ -74,13 +76,20 @@ class HostMcRuntime(
         // PROXY protocol first: Geyser sends the header only to a server that reads it.
         install.addStep(ProxyProtocolSetup(backend))
         install.addStep(geyser)
+        // ViaVersion when Geyser speaks a newer Java Edition version than the server runs (the control plane's `viaVersion`).
+        install.addStep(viaVersion)
 
         controller.registerOp("install") { taskId, params -> install.run(taskId, params) }
         // The customer's update button (nothing automatic): the newest Geyser + Floodgate, on the next restart.
-        controller.registerOp("geyser.update") { taskId, _ ->
+        controller.registerOp("geyser.update") { taskId, params ->
             reporter.running(taskId, HostMcConfig.SERVER_ID, HostMcController.kindOf("geyser.update"), 10, "Downloading the newest Geyser")
 
             val result = geyser.update()
+
+            // A newer Geyser may speak a newer version than the server: ViaVersion follows (newest build, or gone again).
+            (params.getValue("viaVersion") as? Boolean)?.let { want ->
+                viaVersion.apply(backend.software(), backend.mcVersion(), want)?.let { result.put("viaVersion", it) }
+            }
 
             reporter.done(taskId, HostMcConfig.SERVER_ID, HostMcController.kindOf("geyser.update"), "Updated Geyser", result)
         }

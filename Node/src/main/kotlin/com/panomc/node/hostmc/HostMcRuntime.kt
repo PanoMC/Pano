@@ -46,7 +46,8 @@ class HostMcRuntime(
         runInstall = services.runInstall,
         terminal = controller::terminal,
         serverName = services.serverName,
-        heapMb = config.heapMb
+        heapMb = config.heapMb,
+        jvmArgs = config.jvmArgs
     )
 
     val settings = HostServerSettings(backend, config.stateDir, events, services.syncSchedules)

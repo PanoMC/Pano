@@ -527,6 +527,7 @@ class NodeDaemon(
 
         if (hostMc != null) {
             JvmHeap.fixedHeapMb = hostMc.heapMb
+            syncHostMcJvmArgs(hostMc)
             // `/tmp` is noexec in the container; `/data/node` is exec-able and hidden from the file manager.
             com.panomc.node.server.ServerProcess.tmpDir = java.io.File(hostMc.stateDir, "tmp")
 
@@ -918,6 +919,22 @@ class NodeDaemon(
     }
 
     /** The node services a host-mc runtime builds its task ops and methods on. */
+    /**
+     * The customer's JVM arguments (`PANO_NODE_JVM_ARGS`) into the one server's server.json: the agent recreates the container
+     * when they change, so every boot carries the current value and the next start uses it.
+     */
+    private fun syncHostMcJvmArgs(hostMc: com.panomc.node.hostmc.HostMcConfig) {
+        val server = registry.get(com.panomc.node.hostmc.HostMcConfig.SERVER_ID) ?: return
+
+        if (server.spec.jvmArgs == hostMc.jvmArgs) return
+
+        val updated = server.spec.copy(jvmArgs = hostMc.jvmArgs).sanitised()
+
+        server.updateSpec(updated)
+        registry.writeSpec(server.directory, updated)
+        logger.info("JVM arguments of the server set to ${hostMc.jvmArgs.ifEmpty { listOf("none") }.joinToString(" ")}.")
+    }
+
     private fun hostMcServices() = HostMcRuntime.Services(
         runInstall = { message, reinstall -> installService.install(message, reinstall) },
         installPlugin = { message -> pluginInstallService.install(message) },

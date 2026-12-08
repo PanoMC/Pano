@@ -67,6 +67,20 @@ class HostMcControlTest {
     }
 
     @Test
+    fun `the customer's JVM arguments come from PANO_NODE_JVM_ARGS and reach the start command`() {
+        val config = HostMcConfig.fromEnv(mapOf("PANO_NODE_JVM_ARGS" to "  -XX:+UseZGC   -Dfoo=bar ")::get, dir)
+
+        assertEquals(listOf("-XX:+UseZGC", "-Dfoo=bar"), config.jvmArgs)
+        assertEquals(emptyList<String>(), HostMcConfig.fromEnv(mapOf<String, String>()::get, dir).jvmArgs)
+        assertEquals(emptyList<String>(), HostMcConfig.parseJvmArgs("   "))
+
+        val command = ServerProcess.buildCommand("java", "server.jar", ServerSpec(memoryMb = 4096, jvmArgs = config.jvmArgs), 21)
+
+        assertTrue("-XX:+UseZGC" in command)
+        assertTrue("-Dfoo=bar" in command)
+    }
+
+    @Test
     fun `a fixed heap is used as both Xms and Xmx`() {
         JvmHeap.fixedHeapMb = 3472
 

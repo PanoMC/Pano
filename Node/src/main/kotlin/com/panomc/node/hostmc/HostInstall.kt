@@ -24,7 +24,9 @@ class HostInstall(
     /** The terminal frame of a task, from [HostMcController.terminal]. */
     private val terminal: (String) -> JsonObject?,
     private val serverName: () -> String,
-    private val heapMb: Int?
+    private val heapMb: Int?,
+    /** [HostMcConfig.jvmArgs]: an install (also a software change) keeps the customer's JVM arguments. */
+    private val jvmArgs: List<String> = emptyList()
 ) {
     /** Something an install does after the server files are in place. */
     fun interface Step {
@@ -114,6 +116,7 @@ class HostInstall(
                 version = resolution.mcVersion,
                 javaMajor = resolution.javaMajor,
                 memoryMb = heapMb,
+                jvmArgs = jvmArgs,
                 port = GAME_PORT,
                 acceptEula = true,
                 downloadUrl = resolution.downloadUrl,

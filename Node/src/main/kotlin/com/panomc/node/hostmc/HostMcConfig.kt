@@ -10,7 +10,7 @@ import java.io.File
  * so a host-mc node starts and serves its socket without being paired.
  *
  * Read from the environment the agent sets (`agent-protocol.md` §5.3, `workload-model.md` §Runtime):
- * `PANO_NODE_SINGLE_SERVER`, `PANO_NODE_CONTROL_SOCKET`, `PANO_NODE_JAVA_DIR`, `PANO_NODE_HEAP_MB`.
+ * `PANO_NODE_SINGLE_SERVER`, `PANO_NODE_CONTROL_SOCKET`, `PANO_NODE_JAVA_DIR`, `PANO_NODE_HEAP_MB`, `PANO_NODE_JVM_ARGS`.
  */
 data class HostMcConfig(
     /** Only the one server [SERVER_ID] may exist; an install for any other id is refused. */
@@ -21,6 +21,12 @@ data class HostMcConfig(
     val javaDir: File? = null,
     /** The server JVM's fixed heap (`-Xms` = `-Xmx`), derived by the control plane. Null = node default. */
     val heapMb: Int? = null,
+    /**
+     * The customer's extra JVM arguments (`PANO_NODE_JVM_ARGS`, space separated, already checked by the control plane and the
+     * agent). They are the server's `jvmArgs`: written into server.json on every boot and every install, so a changed value
+     * (the agent recreates the container) and a software change both keep them; empty = none.
+     */
+    val jvmArgs: List<String> = emptyList(),
     /** Where host-mc keeps its own state (schedules, pending commands, pairing): `/data/node`. */
     val stateDir: File
 ) {
@@ -34,11 +40,16 @@ data class HostMcConfig(
         const val ENV_CONTROL_SOCKET = "PANO_NODE_CONTROL_SOCKET"
         const val ENV_JAVA_DIR = "PANO_NODE_JAVA_DIR"
         const val ENV_HEAP_MB = "PANO_NODE_HEAP_MB"
+        const val ENV_JVM_ARGS = "PANO_NODE_JVM_ARGS"
 
         const val DEFAULT_CONTROL_SOCKET = "/run/pano-node/control.sock"
 
         /** Below this a heap is a typo, not a server (the smallest tier gets 1664). */
         const val MIN_HEAP_MB = 256
+
+        /** `PANO_NODE_JVM_ARGS` → arguments (whitespace separated, only options: launch still filters unsafe ones). */
+        fun parseJvmArgs(raw: String?): List<String> =
+            raw?.trim()?.split(Regex("\\s+"))?.filter { it.startsWith("-") }.orEmpty()
 
         fun fromEnv(env: (String) -> String?, dataDir: File): HostMcConfig {
             val singleServer = env(ENV_SINGLE_SERVER)?.trim()?.lowercase()?.let { value ->
@@ -65,6 +76,7 @@ data class HostMcConfig(
                 controlSocket = File(env(ENV_CONTROL_SOCKET)?.trim()?.ifEmpty { null } ?: DEFAULT_CONTROL_SOCKET),
                 javaDir = env(ENV_JAVA_DIR)?.trim()?.ifEmpty { null }?.let { File(it) },
                 heapMb = heapMb,
+                jvmArgs = parseJvmArgs(env(ENV_JVM_ARGS)),
                 stateDir = File(dataDir, "node")
             )
         }

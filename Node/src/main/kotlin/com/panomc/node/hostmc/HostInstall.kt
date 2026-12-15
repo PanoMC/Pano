@@ -7,7 +7,7 @@ import com.panomc.node.task.TaskSink
 import io.vertx.core.json.JsonObject
 
 /**
- * `NODE_TASK install {software, mcVersion, build?, geyser, keepWorld: true}`.
+ * `NODE_TASK install {software, mcVersion, build?, geyser, keepWorld: true, motd?}`.
  *
  * Java software is resolved by [HostSoftwareResolver] and installed by the node's own
  * `InstallService` (download / installer / BuildTools, reinstall with carry-over, Java check), as an
@@ -38,10 +38,13 @@ class HostInstall(
      * [behindProxy] = the server is a backend its proxy reaches over the Portal's private network (no router in front):
      * the install leaves the server's PROXY reading off ([ProxyProtocolSetup]), or the proxy's logins would be dropped.
      * [viaVersion] = ViaVersion next to Geyser on a plugin server ([ViaVersionSetup]; null = an older control plane, left as it is).
+     * [motd] = the server's name in the player's server list on a fresh install (never over a MOTD it already has; null =
+     * the node's name, as before).
      */
     data class Request(
         val software: String, val mcVersion: String, val build: String?, val geyser: Boolean, val keepWorld: Boolean, val behindProxy: Boolean = false,
-        val viaVersion: Boolean? = null
+        val viaVersion: Boolean? = null,
+        val motd: String? = null
     )
 
     /** Installs software no [HostSoftwareResolver] can (Bedrock). Null = not offered on this node. */
@@ -113,7 +116,7 @@ class HostInstall(
             serverUuid = HostMcConfig.SERVER_ID,
             taskId = inner,
             spec = InstallServerSpec(
-                name = serverName(),
+                name = request.motd ?: serverName(),
                 software = resolution.software,
                 version = resolution.mcVersion,
                 javaMajor = resolution.javaMajor,
@@ -151,6 +154,13 @@ class HostInstall(
         /** Software that can carry Geyser (+ Floodgate); on the proxies Bedrock players reach the whole network. */
         val GEYSER_SOFTWARE = setOf("PAPER", "SPIGOT", "PURPUR", "FABRIC", "NEOFORGE", "VELOCITY", "BUNGEECORD")
 
+        /** The longest MOTD taken from the control plane (one server-list line). */
+        const val MOTD_MAX = 59
+
+        /** `motd`: one line, control characters dropped, at most [MOTD_MAX] characters; null when empty. */
+        fun motdOf(params: JsonObject): String? =
+            params.getString("motd")?.filterNot { it.isISOControl() }?.trim()?.take(MOTD_MAX)?.trim()?.takeIf { it.isNotEmpty() }
+
         fun parse(params: JsonObject): Request {
             val software = params.getString("software")?.uppercase()?.takeIf { it.isNotBlank() }
                 ?: throw HostMcController.invalid("software", "required")
@@ -169,7 +179,8 @@ class HostInstall(
 
             return Request(
                 software, mcVersion, build, geyser, params.getBoolean("keepWorld", true), params.getBoolean("behindProxy", false),
-                params.getValue("viaVersion") as? Boolean
+                params.getValue("viaVersion") as? Boolean,
+                motdOf(params)
             )
         }
     }

@@ -90,7 +90,7 @@ class BedrockInstaller(
             directory,
             ServerSpec(
                 uuid = HostMcConfig.SERVER_ID,
-                name = serverName(),
+                name = request.motd ?: serverName(),
                 software = SOFTWARE,
                 version = request.mcVersion,
                 port = PORT,

@@ -61,7 +61,7 @@ trap 'rm -rf "$WORK"' EXIT
 
 NAME="pano-git-$OS-$ARCH"
 TARBALL="git-$GIT_VERSION.tar.gz"
-MIRROR="https://mirrors.edge.kernel.org/pub/software/scm/git"
+MIRROR="https://cdn.kernel.org/pub/software/scm/git"
 
 cd "$WORK"
 

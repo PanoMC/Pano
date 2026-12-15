@@ -690,5 +690,17 @@
   "com.panomc.platform.webhook.WebhookUrlRefused": {
     "code": "WEBHOOK_URL_REFUSED",
     "status": 400
+  },
+  "com.panomc.platform.error.LocalNodeDisabledHosted": {
+    "code": "LOCAL_NODE_DISABLED_HOSTED",
+    "status": 400
+  },
+  "com.panomc.platform.error.NodeManagedByPanoHost": {
+    "code": "NODE_MANAGED_BY_PANO_HOST",
+    "status": 409
+  },
+  "com.panomc.platform.error.PanoHostUnavailable": {
+    "code": "PANO_HOST_UNAVAILABLE",
+    "status": 503
   }
 }
